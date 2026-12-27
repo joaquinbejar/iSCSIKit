@@ -21,6 +21,7 @@
 #include "iSCSIKitDext.h"
 #include "iSCSIKitUserClient.h"
 #include "iSCSIKitProtocol.h"
+#include "TargetTable.h"
 #include "TaskTable.h"
 
 #define LOG(fmt, ...) os_log(OS_LOG_DEFAULT, "iSCSIKitDext: " fmt, ##__VA_ARGS__)
@@ -44,7 +45,12 @@ static constexpr uint64_t kMaxTaskBytes = 16384;
 static constexpr uint32_t kDefaultTimeoutMs = 60000;
 // How long past the task's timeout the daemon has to close the session and
 // report it before the dext acts alone.
-static constexpr uint64_t kDeadlineGraceMs = 15000;
+// The daemon checks its deadlines once a second and answers by itself. This is
+// how much later the dext takes over: enough for a loaded machine to miss a few
+// of those checks, since taking over a write means cutting the daemon off.
+static constexpr uint64_t kDeadlineGraceMs = 10000;
+// How long a target may take to give its tasks back before its removal fails.
+static constexpr uint32_t kDrainTimeoutMs = 30000;
 static constexpr uint64_t kNsPerMs = 1000000;
 
 using iscsikit::AdmitResult;
@@ -70,6 +76,9 @@ struct TaskPayload {
 
 using TaskTable = iscsikit::TaskTable<TaskPayload, kSlotCount>;
 using TaskSlot = TaskTable::Slot;
+using iscsikit::ClaimResult;
+using iscsikit::PublishResult;
+using iscsikit::TargetState;
 
 static uint64_t nowNs()
 {
@@ -85,12 +94,9 @@ struct iSCSIKitDext_IVars {
     iSCSIKitUserClient * userClient;
     TaskTable table;
     ISCSIKitStats stats;
-    bool timerArmed;
-    struct {
-        uint64_t identity;  // 0: free
-        bool published;
-        bool draining;  // being destroyed: takes no more tasks
-    } targets[ISCSIKIT_MAX_TARGETS];
+    iscsikit::DeadlineTicker ticker;
+    iscsikit::TargetTable<ISCSIKIT_MAX_TARGETS> targets;
+    bool stopping;  // no new client, target or task
     // Event trace (see ISCSIKitEventType). Ring of ISCSIKIT_EVENT_RING
     // entries; ringNext counts every event ever written, so the reader can
     // tell how many it lost.
@@ -209,7 +215,7 @@ static void failSlotAsync(iSCSIKitDext * dext, iSCSIKitDext_IVars * v, TaskSlot 
     });
 }
 
-// Fails a task that never got a slot.
+// Fails a task that never got a slot. The caller has called refusalStarted().
 static void refuseAsync(iSCSIKitDext * dext, iSCSIKitDext_IVars * v,
                         const SCSIUserParallelTask & task, OSAction * completion, uint64_t seq)
 {
@@ -220,12 +226,27 @@ static void refuseAsync(iSCSIKitDext * dext, iSCSIKitDext_IVars * v,
     v->defaultQueue->DispatchAsync(^{
         v->completionQueue->DispatchAsync(^{
             dext->ParallelTaskCompletion(completion, response);
-            recordEvent(v, kISCSIKitEvCompleted, seq, response.fControllerTaskIdentifier,
-                        response.fCompletionStatus, 0, response.fServiceResponse);
+            IOLockLock(v->lock);
+            recordEventLocked(v, kISCSIKitEvCompleted, seq, response.fControllerTaskIdentifier,
+                              response.fCompletionStatus, 0, response.fServiceResponse);
+            v->targets.refusalEnded(response.fTargetID);
+            IOLockUnlock(v->lock);
             completion->release();
             dext->release();
         });
     });
+}
+
+// Takes every task of a client that is gone. Caller holds v->lock and fails
+// the slots after releasing it.
+static uint32_t takeOrphansLocked(iSCSIKitDext_IVars * v, TaskSlot ** out, uint32_t count)
+{
+    while (TaskSlot * slot = v->table.takeOrphan()) {
+        recordEventLocked(v, kISCSIKitEvDisconnectFailed, slot->seq, slot->taskID,
+                          slot->delivered, 0);
+        out[count++] = slot;
+    }
+    return count;
 }
 
 bool iSCSIKitDext::init()
@@ -328,14 +349,42 @@ kern_return_t IMPL(iSCSIKitDext, Start)
     return kIOReturnSuccess;
 }
 
+// The kernel has already ended the tasks of every target. What is left is ours:
+// fail what the daemon holds, let the queued blocks finish, and only then hand
+// over to the superclass.
 kern_return_t IMPL(iSCSIKitDext, Stop)
 {
     LOG("stopping");
-    // The action retains this object; cancelling drops that reference.
-    if (ivars->timer) {
-        ivars->timer->Cancel(^{});
+    TaskSlot * orphans[kSlotCount];
+    uint32_t count = 0;
+    IOLockLock(ivars->lock);
+    ivars->stopping = true;
+    ivars->table.disconnect(ivars->table.epoch());
+    count = takeOrphansLocked(ivars, orphans, 0);
+    IOLockUnlock(ivars->lock);
+    for (uint32_t i = 0; i < count; i++) {
+        failSlotAsync(this, ivars, orphans[i]);
     }
-    return Stop(provider, SUPERDISPATCH);
+    if (!ivars->timer || !ivars->targetOpsQueue || !ivars->completionQueue) {
+        return Stop(provider, SUPERDISPATCH);
+    }
+    retain();
+    provider->retain();
+    void (^finish)(void) = ^{
+        kern_return_t ret = Stop(provider, SUPERDISPATCH);
+        LOG("stopped: 0x%x", ret);
+        provider->release();
+        release();
+    };
+    ivars->targetOpsQueue->DispatchAsync(^{
+        ivars->completionQueue->DispatchAsync(^{
+            // The timer's action retains this object; cancelling drops that.
+            if (ivars->timer->Cancel(finish) != kIOReturnSuccess) {
+                finish();
+            }
+        });
+    });
+    return kIOReturnSuccess;
 }
 
 kern_return_t IMPL(iSCSIKitDext, NewUserClient)
@@ -357,25 +406,13 @@ kern_return_t IMPL(iSCSIKitDext, NewUserClient)
 
 #pragma mark - Daemon plumbing
 
-// Takes every task of a client that is gone. Caller holds v->lock and fails
-// the slots after releasing it.
-static uint32_t takeOrphansLocked(iSCSIKitDext_IVars * v, TaskSlot ** out, uint32_t count)
-{
-    while (TaskSlot * slot = v->table.takeOrphan()) {
-        recordEventLocked(v, kISCSIKitEvDisconnectFailed, slot->seq, slot->taskID,
-                          slot->delivered, 0);
-        out[count++] = slot;
-    }
-    return count;
-}
-
 uint64_t iSCSIKitDext::DaemonConnect(iSCSIKitUserClient * client)
 {
     uint64_t epoch = 0;
     IOLockLock(ivars->lock);
     // One daemon at a time: a second one (app plus login agent) must not take
     // over the targets another is serving.
-    if (!ivars->userClient) {
+    if (!ivars->userClient && !ivars->stopping) {
         epoch = ivars->table.connect();
         if (epoch != 0) {
             client->retain();
@@ -408,60 +445,92 @@ void iSCSIKitDext::DaemonDisconnect(iSCSIKitUserClient * client, uint64_t epoch)
 
 #pragma mark - Deadlines
 
-static void armTimer(iSCSIKitDext_IVars * v)
+static void checkDeadlines(iSCSIKitDext * dext, iSCSIKitDext_IVars * v);
+
+// Schedules the next check. Runs on timerQueue, after ticker.wantsArm().
+// WakeAtTime also enables the source. If it is refused, this queue itself waits
+// the second: tasks must never be left without anyone watching them.
+static void armTimer(iSCSIKitDext * dext, iSCSIKitDext_IVars * v)
 {
     static mach_timebase_info_data_t timebase;
     if (timebase.denom == 0) {
         mach_timebase_info(&timebase);
     }
     const uint64_t second = 1000000000ULL * timebase.denom / timebase.numer;
-    v->timer->WakeAtTime(kIOTimerClockMachAbsoluteTime, mach_absolute_time() + second, second / 10);
+    kern_return_t ret = v->timer->WakeAtTime(kIOTimerClockMachAbsoluteTime,
+                                             mach_absolute_time() + second, second / 10);
+    if (ret == kIOReturnSuccess) {
+        return;
+    }
+    IOLockLock(v->lock);
+    if (v->stats.timerFailures++ == 0) {
+        recordEventLocked(v, kISCSIKitEvTimerFailed, 0, 0, static_cast<uint32_t>(ret), 0);
+    }
+    IOLockUnlock(v->lock);
+    dext->retain();
+    v->timerQueue->DispatchAsync(^{
+        IOSleep(1000);
+        checkDeadlines(dext, v);
+        dext->release();
+    });
+}
+
+static void checkDeadlines(iSCSIKitDext * dext, iSCSIKitDext_IVars * v)
+{
+    TaskSlot * ended[kSlotCount];
+    uint32_t count = 0;
+    const uint64_t now = nowNs();
+    IOLockLock(v->lock);
+    v->ticker.fired();
+    while (const TaskSlot * slot = v->table.takeLate(now)) {
+        recordEventLocked(v, kISCSIKitEvDeadlineLatched, slot->seq, slot->taskID,
+                          static_cast<uint32_t>(slot->state), (now - slot->admittedAt) / kNsPerMs);
+    }
+    // A write the daemon still holds may reach the disk later. Its session
+    // should have been closed by now, so the daemon is not working: cut it off
+    // before failing anything. From here on nothing is sent to any target until
+    // that process is gone and a new one has logged in and has had the target
+    // confirm that nothing sent before is left to run.
+    uint64_t fencedBy = 0;
+    while (TaskSlot * slot = v->table.takeExpired(now)) {
+        v->stats.expired++;
+        recordEventLocked(v, kISCSIKitEvDeadlineExpired, slot->seq, slot->taskID, 0,
+                          (now - slot->admittedAt) / kNsPerMs, slot->delivered);
+        if (slot->delivered && slot->payload.task.fTransferDirection == kISCSIKitWrite) {
+            fencedBy = slot->seq;
+        }
+        ended[count++] = slot;
+    }
+    if (fencedBy != 0 && v->table.connected()) {
+        recordEventLocked(v, kISCSIKitEvClientFenced, fencedBy, 0, 0, v->table.epoch());
+        v->table.disconnect(v->table.epoch());
+        count = takeOrphansLocked(v, ended, count);
+    }
+    const bool again = v->ticker.wantsArm(v->table.active());
+    IOLockUnlock(v->lock);
+    if (again) {
+        armTimer(dext, v);
+    }
+    for (uint32_t i = 0; i < count; i++) {
+        failSlotAsync(dext, v, ended[i]);
+    }
 }
 
 void IMPL(iSCSIKitDext, DeadlineTick)
 {
     (void)action;
     (void)time;
-    TaskSlot * ended[kSlotCount];
-    uint32_t count = 0;
-    IOLockLock(ivars->lock);
-    // A write the daemon still holds may reach the disk later, over a newer
-    // write to the same block. Its session should have been closed by now, so
-    // the daemon is not working: cut it off before failing anything.
-    uint64_t fencedBy = 0;
-    while (TaskSlot * slot = ivars->table.takeExpired(nowNs())) {
-        ivars->stats.expired++;
-        recordEventLocked(ivars, kISCSIKitEvDeadlineExpired, slot->seq, slot->taskID, 0,
-                          (nowNs() - slot->admittedAt) / kNsPerMs, slot->delivered);
-        if (slot->delivered && slot->payload.task.fTransferDirection == kISCSIKitWrite) {
-            fencedBy = slot->seq;
-        }
-        ended[count++] = slot;
-    }
-    if (fencedBy != 0 && ivars->table.connected()) {
-        recordEventLocked(ivars, kISCSIKitEvClientFenced, fencedBy, 0, 0, ivars->table.epoch());
-        ivars->table.disconnect(ivars->table.epoch());
-        count = takeOrphansLocked(ivars, ended, count);
-    }
-    bool again = ivars->table.active();
-    ivars->timerArmed = again;
-    IOLockUnlock(ivars->lock);
-    if (again) {
-        armTimer(ivars);
-    }
-    for (uint32_t i = 0; i < count; i++) {
-        failSlotAsync(this, ivars, ended[i]);
-    }
+    checkDeadlines(this, ivars);
 }
 
 #pragma mark - Targets
 
 kern_return_t iSCSIKitDext::DaemonRetire()
 {
-    bool busy = false;
     IOLockLock(ivars->lock);
-    for (const auto & target : ivars->targets) {
-        busy |= target.identity != 0;
+    const bool busy = !ivars->targets.empty();
+    if (!busy) {
+        ivars->stopping = true;  // no daemon may start using us now
     }
     IOLockUnlock(ivars->lock);
     if (busy) {
@@ -469,7 +538,13 @@ kern_return_t iSCSIKitDext::DaemonRetire()
     }
     retain();
     ivars->targetOpsQueue->DispatchAsync(^{
-        LOG("retiring: 0x%x", Terminate(0));
+        kern_return_t ret = Terminate(0);
+        LOG("retiring: 0x%x", ret);
+        if (ret != kIOReturnSuccess) {
+            IOLockLock(ivars->lock);
+            ivars->stopping = false;
+            IOLockUnlock(ivars->lock);
+        }
         release();
     });
     return kIOReturnSuccess;
@@ -480,20 +555,17 @@ kern_return_t iSCSIKitDext::DaemonClaimTarget(uint64_t targetID, uint64_t identi
     if (targetID >= ISCSIKIT_MAX_TARGETS) {
         return kIOReturnBadArgument;
     }
-    kern_return_t ret = kIOReturnSuccess;
     IOLockLock(ivars->lock);
-    uint64_t current = ivars->targets[targetID].identity;
-    if (ivars->targets[targetID].draining) {
-        ret = kIOReturnBusy;  // still going away, even if it is the same LUN
-    } else if (identity == 0) {
-        ret = current == 0 ? kIOReturnSuccess : kIOReturnBusy;
-    } else if (current == 0) {
-        ivars->targets[targetID].identity = identity;
-    } else if (current != identity) {
-        ret = kIOReturnExclusiveAccess;
-    }
+    const ClaimResult result = ivars->targets.claim(targetID, identity);
     IOLockUnlock(ivars->lock);
-    return ret;
+    switch (result) {
+    case ClaimResult::ok:
+        return kIOReturnSuccess;
+    case ClaimResult::busy:
+        return kIOReturnBusy;
+    case ClaimResult::other:
+        return kIOReturnExclusiveAccess;
+    }
 }
 
 // Both calls below return before the work is done: the kernel probes (or
@@ -504,14 +576,11 @@ kern_return_t iSCSIKitDext::DaemonRegisterTarget(uint64_t targetID)
         return kIOReturnBadArgument;
     }
     IOLockLock(ivars->lock);
-    bool claimed = ivars->targets[targetID].identity != 0;
-    bool publish = claimed && !ivars->targets[targetID].published;
-    if (publish) {
-        ivars->targets[targetID].published = true;
-    }
+    const PublishResult result = ivars->stopping ? PublishResult::refused
+                                                 : ivars->targets.beginPublish(targetID);
     IOLockUnlock(ivars->lock);
-    if (!publish) {
-        return claimed ? kIOReturnSuccess : kIOReturnNotPermitted;
+    if (result != PublishResult::start) {
+        return result == PublishResult::already ? kIOReturnSuccess : kIOReturnNotPermitted;
     }
     retain();
     ivars->targetOpsQueue->DispatchAsync(^{
@@ -524,7 +593,7 @@ kern_return_t iSCSIKitDext::DaemonRegisterTarget(uint64_t targetID)
         LOG("register target %llu: 0x%x", targetID, ret);
         if (ret != kIOReturnSuccess) {
             IOLockLock(ivars->lock);
-            ivars->targets[targetID].published = false;
+            ivars->targets.publishFailed(targetID);
             IOLockUnlock(ivars->lock);
         }
         release();
@@ -534,34 +603,28 @@ kern_return_t iSCSIKitDext::DaemonRegisterTarget(uint64_t targetID)
 
 // Completes everything the target still has. UserDestroyTargetForID takes the
 // target off the kernel's list without ending its tasks, and a completion that
-// comes later is not matched to anything: its caller would wait forever.
-// Runs on targetOpsQueue, with `draining` set.
-static void drainTarget(iSCSIKitDext * dext, iSCSIKitDext_IVars * v, uint64_t targetID)
+// comes later is not matched to anything: its caller would wait forever. So if
+// this does not end in time the target is not destroyed.
+// Runs on targetOpsQueue, with the target in `removing`.
+static bool drainTarget(iSCSIKitDext * dext, iSCSIKitDext_IVars * v, uint64_t targetID)
 {
-    // Whatever was admitted or refused before `draining` has left the default
-    // queue, and the refusals have left the completion queue.
-    // Twice: a task on its way in when the first one is queued may still leave a
-    // block behind it.
-    v->defaultQueue->DispatchSync(^{});
-    v->defaultQueue->DispatchSync(^{});
-    v->completionQueue->DispatchSync(^{});
-    for (uint32_t waited = 0;; waited++) {
+    static constexpr uint32_t kStepMs = 5;
+    for (uint32_t waited = 0; waited < kDrainTimeoutMs;) {
         IOLockLock(v->lock);
         TaskSlot * slot = v->table.takeForTarget(targetID);
-        bool holds = v->table.holds(targetID);
+        const bool held = v->table.holds(targetID) || v->targets.refusing(targetID);
         IOLockUnlock(v->lock);
         if (slot) {
             failSlotAsync(dext, v, slot);
             continue;
         }
-        if (!holds) {
-            return;
+        if (!held) {
+            return true;
         }
-        if (waited % 1000 == 999) {
-            LOG("target %llu: still completing tasks", targetID);
-        }
-        IOSleep(5);
+        IOSleep(kStepMs);
+        waited += kStepMs;
     }
+    return false;
 }
 
 kern_return_t iSCSIKitDext::DaemonUnregisterTarget(uint64_t targetID)
@@ -570,26 +633,26 @@ kern_return_t iSCSIKitDext::DaemonUnregisterTarget(uint64_t targetID)
         return kIOReturnBadArgument;
     }
     IOLockLock(ivars->lock);
-    bool already = ivars->targets[targetID].draining;
-    ivars->targets[targetID].draining = true;
+    const bool start = ivars->targets.beginRemove(targetID);
     IOLockUnlock(ivars->lock);
-    if (already) {
+    if (!start) {
         return kIOReturnSuccess;
     }
     retain();
     ivars->targetOpsQueue->DispatchAsync(^{
-        IOLockLock(ivars->lock);
-        bool published = ivars->targets[targetID].published;
-        IOLockUnlock(ivars->lock);
-        if (published) {
-            drainTarget(this, ivars, targetID);
-            kern_return_t ret = UserDestroyTargetForID(targetID);
-            LOG("unregister target %llu: 0x%x", targetID, ret);
+        kern_return_t ret = kIOReturnTimeout;
+        if (drainTarget(this, ivars, targetID)) {
+            IOLockLock(ivars->lock);
+            const bool exists = ivars->targets.exists(targetID);
+            IOLockUnlock(ivars->lock);
+            ret = exists ? UserDestroyTargetForID(targetID) : kIOReturnSuccess;
         }
+        LOG("unregister target %llu: 0x%x", targetID, ret);
         IOLockLock(ivars->lock);
-        ivars->targets[targetID].published = false;
-        ivars->targets[targetID].draining = false;
-        ivars->targets[targetID].identity = 0;
+        ivars->targets.endRemove(targetID, ret == kIOReturnSuccess);
+        if (ret != kIOReturnSuccess) {
+            recordEventLocked(ivars, kISCSIKitEvTargetStuck, 0, 0, static_cast<uint32_t>(ret), targetID);
+        }
         IOLockUnlock(ivars->lock);
         release();
     });
@@ -670,9 +733,9 @@ kern_return_t iSCSIKitDext::DaemonDequeueTask(uint64_t epoch, uint64_t taskID, u
     memcpy(descriptor.cdb, task.fCommandDescriptorBlock, sizeof(descriptor.cdb));
     descriptor.seq = seq;
     descriptor.clientEpoch = epoch;
-    // What is left of it: our own deadline does not wait for a late dequeue.
-    const uint64_t left = slot->deadline / kNsPerMs, spent = nowNs() / kNsPerMs + kDeadlineGraceMs;
-    descriptor.timeoutMs = static_cast<uint32_t>(left > spent ? left - spent : 1);
+    // The daemon's own deadline, on the clock both sides share. Not the time
+    // left: that would restart when the daemon gets to read it.
+    descriptor.deadlineNs = slot->deadline - kDeadlineGraceMs * kNsPerMs;
     uint64_t length = slot->payload.stagedLength;
     kern_return_t ret = writeOutput(arguments, &descriptor, sizeof(descriptor),
                                     slot->payload.staged, length);
@@ -730,11 +793,13 @@ kern_return_t iSCSIKitDext::DaemonStats(IOUserClientMethodArguments * arguments)
         stats.pending += slot.state == TaskState::pending;
         stats.inFlight += slot.state == TaskState::inFlight;
         stats.completing += slot.state == TaskState::completing;
+        stats.busy += slot.state == TaskState::admitting || slot.state == TaskState::dequeuing;
         if (slot.state == TaskState::pending && now > slot.admittedAt &&
             (now - slot.admittedAt) / kNsPerMs > stats.oldestPendingAgeMs) {
             stats.oldestPendingAgeMs = (now - slot.admittedAt) / kNsPerMs;
         }
     }
+    stats.stuckTargets = ivars->targets.count(TargetState::stuck);
     IOLockUnlock(ivars->lock);
     return writeOutput(arguments, &stats, sizeof(stats));
 }
@@ -1119,17 +1184,17 @@ kern_return_t IMPL(iSCSIKitDext, UserProcessParallelTask)
 
     TaskSlot * slot = nullptr;
     IOLockLock(ivars->lock);
-    if (parallelRequest.fTargetID < ISCSIKIT_MAX_TARGETS &&
-        (!ivars->targets[parallelRequest.fTargetID].published ||
-         ivars->targets[parallelRequest.fTargetID].draining)) {
-        IOLockUnlock(ivars->lock);
-        *response = kSCSIServiceResponse_SERVICE_DELIVERY_OR_TARGET_FAILURE;
-        return kIOReturnSuccess;
-    }
     const uint64_t seq = ++ivars->nextSeq;
     ivars->stats.received++;
     recordEventLocked(ivars, kISCSIKitEvReceived, seq, taskID, parallelRequest.fTransferDirection,
                       parallelRequest.fRequestedTransferCount);
+    if (ivars->stopping || !ivars->targets.accepts(parallelRequest.fTargetID)) {
+        ivars->stats.refused++;
+        recordEventLocked(ivars, kISCSIKitEvTargetRefused, seq, taskID, 0, parallelRequest.fTargetID);
+        IOLockUnlock(ivars->lock);
+        *response = kSCSIServiceResponse_SERVICE_DELIVERY_OR_TARGET_FAILURE;
+        return kIOReturnSuccess;
+    }
     AdmitResult admitted = ivars->table.admit(parallelRequest.fTargetID, taskID, seq, now,
                                               now + (timeoutMs + kDeadlineGraceMs) * kNsPerMs,
                                               &slot);
@@ -1142,11 +1207,12 @@ kern_return_t IMPL(iSCSIKitDext, UserProcessParallelTask)
         if (held > ivars->stats.maxPending) {
             ivars->stats.maxPending = held;
         }
-        recordEventLocked(ivars, kISCSIKitEvSlotReserved, seq, taskID, 0, held);
-        arm = !ivars->timerArmed;
-        ivars->timerArmed = true;
+        recordEventLocked(ivars, kISCSIKitEvSlotReserved, seq, taskID,
+                          static_cast<uint32_t>(timeoutMs), held);
+        arm = ivars->ticker.wantsArm(true);
     } else {
         ivars->stats.refused++;
+        ivars->targets.refusalStarted(parallelRequest.fTargetID);
         recordEventLocked(ivars, admitted == AdmitResult::noClient ? kISCSIKitEvNoClient
                                                                    : kISCSIKitEvNoSlot,
                           seq, taskID, 0, 0);
@@ -1155,7 +1221,7 @@ kern_return_t IMPL(iSCSIKitDext, UserProcessParallelTask)
     if (arm) {
         retain();
         ivars->timerQueue->DispatchAsync(^{
-            armTimer(ivars);
+            armTimer(this, ivars);
             release();
         });
     }
@@ -1203,44 +1269,47 @@ void IMPL(iSCSIKitDext, UserProcessBundledParallelTasks)
 
 // Not implemented: say so. The previous answer, 0, means Request_In_Process and
 // would leave the kernel waiting. Every task still ends by its own deadline.
-static kern_return_t rejectFunction(uint32_t * response)
+// Recorded, because the kernel asking for one means it gave up on a task.
+static kern_return_t rejectFunction(iSCSIKitDext_IVars * v, ISCSIKitTaskManagement function,
+                                    uint64_t targetID, uint64_t tag, uint32_t * response)
 {
+    LOG("task management %d for target %llu rejected", function, targetID);
+    recordEvent(v, kISCSIKitEvTaskManagement, 0, tag, function, targetID);
     *response = kSCSIServiceResponse_FUNCTION_REJECTED;
     return kIOReturnSuccess;
 }
 
 kern_return_t IMPL(iSCSIKitDext, UserAbortTaskRequest)
 {
-    (void)theT; (void)theL; (void)theQ;
-    return rejectFunction(response);
+    (void)theL;
+    return rejectFunction(ivars, kISCSIKitAbortTask, theT, theQ, response);
 }
 
 kern_return_t IMPL(iSCSIKitDext, UserAbortTaskSetRequest)
 {
-    (void)theT; (void)theL;
-    return rejectFunction(response);
+    (void)theL;
+    return rejectFunction(ivars, kISCSIKitAbortTaskSet, theT, 0, response);
 }
 
 kern_return_t IMPL(iSCSIKitDext, UserClearACARequest)
 {
-    (void)theT; (void)theL;
-    return rejectFunction(response);
+    (void)theL;
+    return rejectFunction(ivars, kISCSIKitClearACA, theT, 0, response);
 }
 
 kern_return_t IMPL(iSCSIKitDext, UserClearTaskSetRequest)
 {
-    (void)theT; (void)theL;
-    return rejectFunction(response);
+    (void)theL;
+    return rejectFunction(ivars, kISCSIKitClearTaskSet, theT, 0, response);
 }
 
 kern_return_t IMPL(iSCSIKitDext, UserLogicalUnitResetRequest)
 {
-    (void)theT; (void)theL;
-    return rejectFunction(response);
+    (void)theL;
+    return rejectFunction(ivars, kISCSIKitLogicalUnitReset, theT, 0, response);
 }
 
 kern_return_t IMPL(iSCSIKitDext, UserTargetResetRequest)
 {
-    (void)theT;
-    return rejectFunction(response);
+    return rejectFunction(ivars, kISCSIKitTargetReset, theT, 0, response);
 }

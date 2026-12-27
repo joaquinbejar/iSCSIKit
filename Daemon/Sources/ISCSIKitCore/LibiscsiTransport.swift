@@ -34,13 +34,19 @@ public final class LibiscsiTransport: SCSITransport {
     private var writer: DispatchSourceWrite?
     private var writerActive = false
     public var onFailure: ((String) -> Void)?
+    public var isOverdue: (() -> Bool)?
+    private let endEarlierCommands: Bool
     /// Runs after each login, before any command.
     private let onLogin: (Initiator) throws -> Void
 
-    public init(url: Initiator.TargetURL, queue: DispatchQueue,
+    /// - Parameter endEarlierCommands: make the target confirm, at every login,
+    ///   that nothing sent before is left to run. Needed to write. It ends the
+    ///   commands of every initiator, so the LUN must not be shared.
+    public init(url: Initiator.TargetURL, queue: DispatchQueue, endEarlierCommands: Bool,
                 onLogin: @escaping (Initiator) throws -> Void = { _ in }) {
         self.url = url
         self.queue = queue
+        self.endEarlierCommands = endEarlierCommands
         self.onLogin = onLogin
     }
 
@@ -50,6 +56,8 @@ public final class LibiscsiTransport: SCSITransport {
         let fresh = try Initiator()
         try fresh.prepareManagedSession(isid: url.sessionID, loginTimeout: Self.loginTimeout)
         try fresh.connect(to: url)
+        try Self.discardOutputOnClose(fresh.fileDescriptor)
+        if endEarlierCommands { try fresh.endEarlierCommands(lun: url.lun) }
         try onLogin(fresh)
         try fresh.disableTimeout()
         initiator = fresh
@@ -90,13 +98,29 @@ public final class LibiscsiTransport: SCSITransport {
         writer = nil
         writerActive = false
         if let initiator, initiator.fileDescriptor >= 0 {
-            shutdown(initiator.fileDescriptor, SHUT_RDWR)
+            Self.abort(initiator.fileDescriptor)
         }
         // Destroying the context cancels what is pending, through the callbacks.
         initiator = nil
     }
 
     // MARK: -
+
+    /// Closing the socket, also by the death of this process, throws away what
+    /// is still in its send buffer instead of delivering it later.
+    static func discardOutputOnClose(_ fd: Int32) throws {
+        var option = linger(l_onoff: 1, l_linger: 0)
+        guard setsockopt(fd, SOL_SOCKET, SO_LINGER, &option, socklen_t(MemoryLayout<linger>.size)) == 0 else {
+            throw ISCSIError.libiscsi("SO_LINGER: \(String(cString: strerror(errno)))")
+        }
+    }
+
+    /// Resets the connection now, whatever duplicates of the descriptor exist.
+    static func abort(_ fd: Int32) {
+        if disconnectx(fd, sae_associd_t(SAE_ASSOCID_ANY), sae_connid_t(SAE_CONNID_ANY)) != 0 {
+            shutdown(fd, SHUT_RDWR)
+        }
+    }
 
     /// Each source watches its own duplicate of the socket, closed only when
     /// the source is done with it: libiscsi closes the original at once, and
@@ -130,6 +154,10 @@ public final class LibiscsiTransport: SCSITransport {
 
     private func pump(_ events: Int32) {
         guard let initiator else { return }
+        if events == POLLOUT, isOverdue?() == true {
+            onFailure?("a command is overdue; its session sends nothing more")
+            return
+        }
         do {
             try initiator.service(events: events)
             update()

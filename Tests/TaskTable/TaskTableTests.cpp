@@ -1,5 +1,6 @@
 // Host tests for Dext/TaskTable.h: named cases, then every interleaving of a
 // small model. No driver, no clock, no threads.
+#include "../../Dext/TargetTable.h"
 #include "../../Dext/TaskTable.h"
 
 #include <cstdio>
@@ -502,6 +503,134 @@ static void removingATarget()
     CHECK(!t.holds(0) && t.holds(1));
 }
 
+// The deadline passes while a kernel call of ours holds the task: decided at the
+// deadline, reported once, and ended when the call returns, not before.
+static void deadlineInsideAKernelCall()
+{
+    Fixture f;
+    const uint64_t copying = f.admit(0, 1, 100);
+    const uint64_t dequeuing = f.pending(0, 2, 100);
+    CHECK(f.t.beginDequeue(f.epoch, 2, dequeuing));
+    CHECK(!f.t.takeLate(99));
+    CHECK(!f.t.takeExpired(100));
+    CHECK(f.t.takeLate(100) && f.t.takeLate(100) && !f.t.takeLate(100));
+    CHECK(f.used() == 2 && f.t.active());
+    CHECK(!f.t.respond(f.epoch, 0, 2, dequeuing));
+    Slot * first = f.t.publish(copying);
+    CHECK(first && first->reason == EndReason::deadline);
+    // Even a copy that worked: the caller answers with an error, so the daemon
+    // never acts on what it was given.
+    Slot * second = f.t.endDequeue(dequeuing, true);
+    CHECK(second && second->reason == EndReason::deadline && !second->delivered);
+    f.t.finish(first);
+    f.t.finish(second);
+    CHECK(f.used() == 0);
+}
+
+static void goodAfterTheDeadline()
+{
+    Fixture f;
+    const uint64_t s = f.inFlight(0, 1, 100);
+    Slot * slot = f.t.takeExpired(100);
+    CHECK(slot && slot->delivered);
+    CHECK(!f.t.respond(f.epoch, 0, 1, s));
+    f.t.finish(slot);
+    CHECK(!f.t.respond(f.epoch, 0, 1, s));
+}
+
+using Targets = TargetTable<4>;
+
+static void targetLifecycle()
+{
+    Targets t;
+    CHECK(t.empty() && !t.accepts(0) && !t.accepts(4) && !t.accepts(~0ULL));
+    CHECK(t.beginPublish(0) == PublishResult::refused);  // nobody claimed it
+    CHECK(t.claim(0, 0) == ClaimResult::ok && t.empty());
+    CHECK(t.claim(0, 7) == ClaimResult::ok && t.claim(0, 7) == ClaimResult::ok);
+    CHECK(t.claim(0, 8) == ClaimResult::other);
+    CHECK(!t.accepts(0));
+    CHECK(t.beginPublish(0) == PublishResult::start && t.accepts(0) && t.exists(0));
+    CHECK(t.beginPublish(0) == PublishResult::already);
+    CHECK(t.beginRemove(0) && !t.accepts(0) && !t.beginRemove(0));
+    CHECK(t.claim(0, 7) == ClaimResult::busy && t.claim(0, 0) == ClaimResult::busy);
+    t.endRemove(0, true);
+    CHECK(t.empty() && t.claim(0, 8) == ClaimResult::ok);
+    CHECK(!t.beginRemove(0) && t.empty());  // claimed only: nothing to remove
+}
+
+static void failedRemovalKeepsTheId()
+{
+    Targets t;
+    t.claim(1, 7);
+    t.beginPublish(1);
+    CHECK(t.beginRemove(1));
+    t.endRemove(1, false);
+    CHECK(t.count(TargetState::stuck) == 1 && !t.empty() && !t.accepts(1));
+    CHECK(t.claim(1, 7) == ClaimResult::busy);  // not even the same LUN
+    CHECK(t.claim(1, 8) == ClaimResult::busy && t.claim(1, 0) == ClaimResult::busy);
+    CHECK(t.beginPublish(1) == PublishResult::refused);
+    CHECK(t.claim(2, 7) == ClaimResult::ok);  // the others are not affected
+    CHECK(t.beginRemove(1));                  // it can be tried again
+    t.endRemove(1, true);
+    CHECK(t.claim(1, 8) == ClaimResult::ok);
+}
+
+static void failedCreationAndRefusals()
+{
+    Targets t;
+    t.claim(0, 7);
+    t.beginPublish(0);
+    t.publishFailed(0);
+    CHECK(!t.accepts(0) && !t.exists(0) && t.beginPublish(0) == PublishResult::start);
+    // Removal asked for before the creation is known to have failed.
+    CHECK(t.beginRemove(0));
+    t.publishFailed(0);
+    CHECK(!t.exists(0) && t.claim(0, 0) == ClaimResult::busy);
+    t.refusalStarted(0);
+    CHECK(t.refusing(0) && !t.refusing(1));
+    t.refusalEnded(0);
+    t.refusalEnded(0);
+    CHECK(!t.refusing(0));
+    t.endRemove(0, true);
+    CHECK(t.empty());
+}
+
+// The timer is refused every other time: some clock is always left running
+// while tasks are held, and every task still ends at its deadline.
+static void refusedTimerDoesNotStopTheDeadlines()
+{
+    Fixture f;
+    DeadlineTicker ticker;
+    uint64_t now = 0, timerAt = 0, fallbackAt = 0;
+    int arms = 0, ended = 0;
+    auto arm = [&] { (++arms % 2 ? fallbackAt : timerAt) = now + 1; };
+    CHECK(!ticker.wantsArm(false) && !ticker.armed());
+    for (uint64_t id = 1; id <= 3; id++) {
+        f.inFlight(0, id, id * 10);
+        if (ticker.wantsArm(true)) {
+            arm();
+        }
+    }
+    CHECK(arms == 1);
+    for (now = 1; now <= 40; now++) {
+        CHECK(!f.t.active() || timerAt == now || fallbackAt == now);
+        if (timerAt != now && fallbackAt != now) {
+            continue;
+        }
+        ticker.fired();
+        while (Slot * slot = f.t.takeExpired(now)) {
+            CHECK(slot->deadline == now);
+            f.t.finish(slot);
+            ended++;
+        }
+        if (ticker.wantsArm(f.t.active())) {
+            arm();
+        }
+    }
+    CHECK(ended == 3 && !ticker.armed());
+    CHECK(ticker.wantsArm(true));
+}
+
 int main()
 {
     normalAndDuplicateResponse();
@@ -519,7 +648,13 @@ int main()
     foreignDequeue();
     fullTable();
     removingATarget();
+    deadlineInsideAKernelCall();
+    goodAfterTheDeadline();
+    targetLifecycle();
+    failedRemovalKeepsTheId();
+    failedCreationAndRefusals();
+    refusedTimerDoesNotStopTheDeadlines();
     size_t distinct = explore(false), reused = explore(true);
-    std::printf("TaskTable: 15 cases, %zu + %zu states explored, all invariants hold\n",
+    std::printf("TaskTable: 21 cases, %zu + %zu states explored, all invariants hold\n",
                 distinct, reused);
 }

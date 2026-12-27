@@ -4,16 +4,17 @@ import os, subprocess, sys, tempfile, unittest
 
 SCRIPT = os.path.join(os.path.dirname(__file__), "../../scripts/check-trace.py")
 OK = ["dext Received", "dext SlotReserved", "dext NotifyOK", "daemon Callback",
-      "dext DequeueOK", "daemon DequeueOK", "daemon Response", "daemon CompleteRC",
-      "dext Response", "dext Completed"]
+      "dext DequeueOK", "daemon DequeueOK", "daemon Response", "dext Response",
+      "daemon CompleteRC", "dext Completed"]
 START = "t=1000 src=daemon ev=Note daemon started"
+END = "t=9000 src=daemon ev=Note daemon stopped"
 
 
 def task(seq, steps=OK, t=2000, rc="0x0"):
     out = []
     for i, step in enumerate(steps):
         src, ev = step.split()
-        extra = f" rc={rc}" if ev == "CompleteRC" else ""
+        extra = f" rc={rc}" if ev == "CompleteRC" and rc is not None else ""
         out.append(f"t={t + i} src={src} ev={ev} seq={seq} task=7{extra}")
     return out
 
@@ -23,7 +24,8 @@ def without(*drop):
 
 
 class CheckTrace(unittest.TestCase):
-    def run_on(self, lines, *flags):
+    def run_on(self, lines, *flags, end=True):
+        lines = [*lines, END] if end else lines
         with tempfile.NamedTemporaryFile("w", suffix=".log") as f:
             f.write("\n".join(lines) + "\n")
             f.flush()
@@ -44,8 +46,6 @@ class CheckTrace(unittest.TestCase):
 
     def test_every_missing_step_fails_even_if_completed(self):
         for step in OK:
-            if step == "daemon Response":  # absent for writes rejected locally
-                continue
             name = step.replace(" ", ":")
             with self.subTest(step):
                 self.assert_bad([START, *task(1, without(step))], f"missing {name}",
@@ -90,11 +90,69 @@ class CheckTrace(unittest.TestCase):
                                 "missing dext:Completed", "--allow-failures")
 
     def test_earlier_daemon_history_is_skipped(self):
-        history = "t=1001 src=daemon ev=Note dext ring overwrote 900 events (total lost 900)"
-        code, out = self.run_on([START, history, *task(1, without("daemon Callback"), t=100),
+        history = "t=999 src=daemon ev=Note dext ring overwrote 900 events (total lost 900)"
+        code, out = self.run_on([history, *task(1, without("daemon Callback"), t=100), START,
                                  *task(2)])
         self.assertEqual(code, 0, out)
         self.assertIn("from earlier daemons 1", out)
+
+    def test_loss_before_the_first_event_of_this_run_counts(self):
+        note = "t=1001 src=daemon ev=Note dext ring overwrote 9 events (total lost 9)"
+        self.assert_bad([START, note, *task(1)], "lost 9", "--allow-failures")
+
+    def test_duplicate_of_any_step(self):
+        for step in OK:
+            with self.subTest(step):
+                self.assert_bad([START, *task(1, OK + [step])], step.replace(" ", ":") + " x2",
+                                "--allow-failures")
+
+    def test_completion_without_a_valid_result(self):
+        for rc in (None, "", "0x", "ok", "0xzz", "0x0zz"):
+            with self.subTest(rc):
+                self.assert_bad([START, *task(1, rc=rc)], "without a valid rc", "--allow-failures")
+
+    def test_impossible_order(self):
+        for a, b in (("dext Received", "dext Completed"), ("daemon DequeueOK", "daemon Response"),
+                     ("daemon Response", "dext Response"), ("daemon Callback", "dext DequeueOK")):
+            with self.subTest((a, b)):
+                steps = [{a: b, b: a}.get(s, s) for s in OK]
+                self.assert_bad([START, *task(1, steps)], " before ", "--allow-failures")
+
+    def test_possible_races_are_not_errors(self):
+        steps = [s for s in OK if s != "dext NotifyOK"]
+        steps.insert(steps.index("daemon DequeueOK") + 1, "dext NotifyOK")
+        steps.remove("dext Completed")
+        steps.insert(steps.index("daemon CompleteRC"), "dext Completed")
+        code, out = self.run_on([START, *task(1, steps)])
+        self.assertEqual(code, 0, out)
+
+    def test_capture_without_its_ends(self):
+        code, out = self.run_on([START, *task(1)], end=False)
+        self.assertEqual(code, 1)
+        self.assertIn("no end mark", out)
+        self.assertEqual(self.run_on([START, *task(1)], "--no-end", end=False)[0], 0)
+        self.assert_bad(task(1), "no start mark", "--no-end", "--allow-failures")
+
+    def test_damaged_lines(self):
+        for line in ("t=2500 src=dext ev=Comp", "garbage",
+                     "t=2500 src=daemon ev=Note ReadEvents failed: x"):
+            with self.subTest(line):
+                self.assert_bad([START, *task(1), line], "damaged 1", "--allow-failures")
+
+    def test_refused_task_has_no_completion(self):
+        refused = ["dext Received", "dext TargetRefused"]
+        self.assert_bad([START, *task(1, refused)], "failed-but-closed 1")
+        self.assertEqual(self.run_on([START, *task(1, refused)], "--allow-failures")[0], 0)
+        self.assert_bad([START, *task(1, refused + ["dext Completed"])], "also completed",
+                        "--allow-failures")
+
+    def test_alarms_and_aborts(self):
+        for ev in ("TimerFailed", "TargetStuck"):
+            self.assert_bad([START, *task(1), f"t=2500 src=dext ev={ev} seq=0 task=0"], "alarms 1",
+                            "--allow-failures")
+        abort = [START, *task(1), "t=2500 src=dext ev=TaskManagement seq=0 task=0"]
+        self.assert_bad(abort, "aborts 1")
+        self.assertEqual(self.run_on(abort, "--allow-failures")[0], 0)
 
 
 if __name__ == "__main__":

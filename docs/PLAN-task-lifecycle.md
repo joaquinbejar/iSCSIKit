@@ -1,6 +1,7 @@
 # Plan: ciclo de vida de las tareas
 
-Aprobado el 2026-12-27. Hechos los commits 1 a 3; el driver no cambia hasta el 5.
+Aprobado el 2026-12-27. Hechos en código los commits 1 a 12; del 13 falta la documentación desfasada.
+Después se han hecho dos revisiones más; la última es la build 42 (protocolo 3), **sin desplegar ni probar con el driver**.
 Pruebas: `scripts/run-tests.sh`.
 Los números 5.x remiten a `docs/STATUS-2026-12-27.md`.
 
@@ -9,8 +10,8 @@ Los números 5.x remiten a `docs/STATUS-2026-12-27.md`.
 1. Cada tarea aceptada se finaliza **exactamente una vez**, y solo el dext lo decide.
 2. Un slot no se reutiliza hasta que `ParallelTaskCompletion` ha retornado.
 3. Una respuesta solo vale si coinciden `clientEpoch`, `targetID`, `taskID` y `seq`.
-4. Toda tarea tiene plazo. Al vencer, termina en error aunque el daemon no responda.
-5. Una escritura caducada no puede llegar después al disco: antes de dar el error se invalida la sesión que la llevaba.
+4. Toda tarea tiene plazo. Al vencer se **decide** su final, aunque el daemon no responda. Se **ejecuta** en ese momento si está en `pending` o `inFlight`; si una llamada nuestra al kernel la tiene ocupada (`admitting`, `dequeuing`), cuando esa llamada retorna.
+5. Una escritura dada por fallida puede ejecutarse todavía en el NAS, pero **nunca después de una orden posterior**. Ver «Escrituras de resultado incierto».
 6. En la ruta de E/S no hay `SetProperties`, `fsync`, `print` ni reconexiones síncronas.
 
 Estados: `free -> admitting -> pending -> dequeuing -> inFlight -> completing -> free`.
@@ -37,7 +38,32 @@ Desde `pending` o `inFlight`, el plazo, la desconexión del daemon y el aborto l
 
 Los commits 4 a 6 cambian protocolo y dext: se publican juntos en una build. El 9 no debe activarse sin el 7, por la regla 5.
 
-**Sobre el ISID.** libiscsi genera uno aleatorio en cada contexto, también al reconectar. El NAS ve entonces una sesión distinta y puede terminar de ejecutar las órdenes de la anterior. Repetir el ISID provoca el restablecimiento de sesión de iSCSI, que las anula. Hay que comprobar que el ASUSTOR lo respeta.
+## Escrituras de resultado incierto
+
+Finalizar una tarea exactamente una vez en el Mac no dice cuántas veces la ejecuta el NAS: puede ser cero o una, y puede ocurrir después de haber dado el error. Eso no se puede evitar desde el iniciador si el NAS no responde. Lo que se garantiza es el orden:
+
+1. Una orden enviada no se reenvía nunca.
+2. Perdida una orden, no sale ninguna más hacia ese target hasta completar un login nuevo.
+3. La conexión anterior se corta con RST (`SO_LINGER` a cero y `disconnectx`): lo que quedaba en el buffer de envío se descarta, también si el proceso muere.
+4. El login repite el ISID, así que un target conforme elimina la sesión anterior.
+5. Con `allowWrites`, tras cada login se envía LOGICAL UNIT RESET y se exige su confirmación antes de servir nada. Si el target no la da, el login falla y no se escribe.
+6. Con el daemon congelado, el dext lo desconecta y falla sus tareas. No admite otro daemon hasta que ese proceso desaparece; el nuevo empieza por los pasos 4 y 5.
+
+El reset termina las órdenes de **todos** los iniciadores: la LUN no puede ser compartida.
+El paso 5 depende de que el NAS cumpla lo que confirma. En el ASUSTOR está sin comprobar.
+
+No se retiene el error hasta el nuevo login: no añade nada al orden, y un NAS caído haría que el dext desconectara al daemon que sirve a todos los demás.
+
+## Plazos
+
+- El kernel no vigila por su cuenta las tareas de un controlador de usuario (comprobado en el kernelcache de 27.3), así que no hay un plazo suyo que venza antes que el nuestro. El evento `SlotReserved` registra el que pide.
+- El daemon responde en el plazo del kernel. El dext interviene 10 s después, porque hacerlo en una escritura supone desconectar al daemon, y este revisa sus plazos una vez por segundo.
+- El plazo viaja como instante absoluto de `CLOCK_UPTIME_RAW`.
+- `WakeAtTime` habilita el temporizador. Si lo rechaza, la propia cola espera un segundo y revisa; queda contado y registrado.
+
+## Retirada de un target
+
+`free -> claimed -> published -> removing -> free`, o `stuck` si el vaciado no acaba en 30 s o la retirada falla. Un id en `stuck` no admite tareas ni se reutiliza, tampoco para la misma LUN; solo otra retirada con éxito lo libera.
 
 **Fuera de este plan:** retirar el disco cuando muere el daemon (5.9) y los anillos de memoria compartida. Lo segundo es rendimiento, no corrección.
 
@@ -69,6 +95,8 @@ Se ejecutan en el Mac de desarrollo: sin cargar el driver, sin red y sin LUN. No
 - Una sesión bloqueada no detiene a otra.
 - `CHECK CONDITION` en lectura: cero bytes de datos y sense correcto.
 
-**`check-trace.py`:** trazas fijas correcta, con paso ausente, con finalización doble, con `STUCK` y con eventos perdidos. Solo la primera sale con cero. `--allow-failures` acepta además fallos registrados y bien cerrados, para la inyección de fallos.
+**`TargetTable` y `DeadlineTicker`** (C++): retirada fallida, reutilización del id, creación fallida y temporizador rechazado.
+
+**`check-trace.py`:** exige cada paso una sola vez, en un orden posible, y las marcas de inicio y fin de captura (`--no-end` para un daemon vivo o matado). Trazas fijas correcta, con paso ausente, con finalización doble, con `STUCK` y con eventos perdidos. Solo la primera sale con cero. `--allow-failures` acepta además fallos registrados y bien cerrados, para la inyección de fallos.
 
 **Lo que estas pruebas no cubren:** el puente de DriverKit, el comportamiento real de libiscsi con el NAS y APFS. Eso exige el StudioM4, con autorización expresa y en el orden de la sección 6 del informe.

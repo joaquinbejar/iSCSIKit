@@ -96,6 +96,9 @@ final class SessionPump: @unchecked Sendable {
         try claimTargets()
 
         say("task trace: \(trace.path)")
+        // What the driver's ring still has of earlier daemons goes before the
+        // mark, so that any loss after it is a loss of this run.
+        _ = traceQueue.sync { drainTrace() }
         trace.note("daemon started")
         dext.onTaskPending = { [weak self] taskID, seq in
             self?.trace.daemon("Callback", seq: seq, task: taskID)
@@ -105,7 +108,7 @@ final class SessionPump: @unchecked Sendable {
         // Safety net for lost notifications.
         every(1000, on: dextQueue) { [weak self] in self?.sweepPending() }
         // The dext's ring holds ISCSIKIT_EVENT_RING events, about 7 per task.
-        every(250, on: traceQueue) { [weak self] in self?.drainTrace() }
+        every(250, on: traceQueue) { [weak self] in _ = self?.drainTrace() }
         every(250, on: traceFileQueue) { [weak self] in self?.trace.flush() }
         every(5000, on: statsQueue) { [weak self] in self?.reportStats() }
 
@@ -152,9 +155,11 @@ final class SessionPump: @unchecked Sendable {
 
     private func start(_ session: Session) throws {
         let targetID = session.targetID
+        let allowWrites = allowWrites
         session.worker = SessionWorker(
             makeTransport: {
-                LibiscsiTransport(url: session.url, queue: session.queue) { initiator in
+                LibiscsiTransport(url: session.url, queue: session.queue,
+                                  endEarlierCommands: allowWrites) { initiator in
                     let capacity = try initiator.readCapacity(lun: session.url.lun)
                     let identity = try initiator.identity(of: session.url, capacity: capacity)
                     guard session.identity == 0 else {
@@ -211,7 +216,7 @@ final class SessionPump: @unchecked Sendable {
             seq: seq, taskID: taskID, targetID: descriptor.targetID,
             clientEpoch: descriptor.clientEpoch, cdb: cdb, direction: direction,
             transferLength: descriptor.transferLength, payload: received ?? Data(),
-            deadline: Self.milliseconds() + UInt64(descriptor.timeoutMs))
+            deadline: descriptor.deadlineNs / 1_000_000)
         if traceTasks {
             trace.daemon("Command", seq: seq, task: taskID, "cdb=\"\(CDB.describe(cdb))\"")
         }
@@ -285,8 +290,9 @@ final class SessionPump: @unchecked Sendable {
         case .transportFailure(let reason):
             trace.daemon("TransportError", seq: command.seq, task: command.taskID, "error=\"\(reason)\"")
             response.outcome = UInt8(kISCSIKitOutcomeTransport.rawValue)
-        case .timedOut:
-            trace.daemon("TransportError", seq: command.seq, task: command.taskID, "error=\"timed out\"")
+        case .timedOut(let sent):
+            trace.daemon("TransportError", seq: command.seq, task: command.taskID,
+                         "error=\"timed out, \(sent ? "sent: result unknown" : "never sent")\"")
             response.outcome = UInt8(kISCSIKitOutcomeTimeout.rawValue)
         }
         do {
@@ -320,7 +326,8 @@ final class SessionPump: @unchecked Sendable {
 
     // MARK: - Trace (traceQueue)
 
-    private func drainTrace() {
+    /// False: the driver's events could not all be read.
+    private func drainTrace() -> Bool {
         while true {
             do {
                 let batch = try dext.readEvents(from: dextEventIndex)
@@ -330,10 +337,10 @@ final class SessionPump: @unchecked Sendable {
                 }
                 for event in batch.events { trace.dext(event) }
                 dextEventIndex = batch.next
-                if batch.events.count < Int(ISCSIKIT_EVENT_BATCH) { break }
+                if batch.events.count < Int(ISCSIKIT_EVENT_BATCH) { return true }
             } catch {
                 trace.note("ReadEvents failed: \(error)")
-                break
+                return false
             }
         }
     }
@@ -342,10 +349,15 @@ final class SessionPump: @unchecked Sendable {
         guard let now = try? dext.stats() else { return }
         // Quiet only when nothing happened and nothing is waiting.
         guard now.received != reported.received || now.completed != reported.completed
-                || now.pending > 0 || now.inFlight > 0 else { return }
+                || now.pending > 0 || now.inFlight > 0 || now.busy > 0
+                || now.timerFailures != reported.timerFailures
+                || now.stuckTargets != reported.stuckTargets else { return }
         say("tasks: \(now.received - reported.received) new, \(now.completed) completed of \(now.received), "
               + "\(now.pending) pending, \(now.inFlight) in flight, max held \(now.maxPending), "
-              + "refused \(now.refused), expired \(now.expired), stale \(now.staleResponses)")
+              + "refused \(now.refused), expired \(now.expired), stale \(now.staleResponses)"
+              + (now.busy > 0 ? ", \(now.busy) in a kernel call" : "")
+              + (now.timerFailures > 0 ? ", TIMER FAILURES \(now.timerFailures)" : "")
+              + (now.stuckTargets > 0 ? ", TARGETS NOT REMOVED \(now.stuckTargets)" : ""))
         reported = now
     }
 
@@ -415,12 +427,19 @@ final class SessionPump: @unchecked Sendable {
             stopping = false
             return
         }
-        for targetID in sessions.keys { try? dext.unregisterTarget(targetID) }
-        for targetID in sessions.keys.sorted()
-        where !waitUntil(seconds: 10, { try self.dext.claimTarget(targetID, identity: 0) }) {
-            logError("target \(targetID) was not removed in time")
+        for targetID in sessions.keys {
+            do { try dext.unregisterTarget(targetID) } catch { logError("target \(targetID): \(error)") }
         }
-        leave(0)
+        // Longer than the driver itself waits for a target's tasks (30 s).
+        let end = Date().addingTimeInterval(35)
+        var code: Int32 = 0
+        for targetID in sessions.keys.sorted()
+        where !waitUntil(seconds: max(0.2, end.timeIntervalSinceNow),
+                         { try self.dext.claimTarget(targetID, identity: 0) }) {
+            logError("target \(targetID) was not removed: its disk needs this daemon, or a restart of the Mac")
+            code = kExitRestart
+        }
+        leave(code)
     }
 
     /// The dext cut us off or went away. Its tasks are already failed there;
@@ -435,18 +454,29 @@ final class SessionPump: @unchecked Sendable {
         }
     }
 
-    private func leave(_ code: Int32) -> Never {
-        for session in sessions.values {
-            session.queue.sync {
+    /// Every wait here is bounded: a session can be stuck logging in, and the
+    /// driver takes no other daemon until this process is gone. Exiting closes
+    /// the sockets and throws away what they had not sent.
+    private func leave(_ wanted: Int32) -> Never {
+        var code = wanted
+        let closed = BoundedClose.run(sessions.values.map { session in
+            BoundedClose.Work(on: session.queue) {
                 session.timer?.cancel()
                 session.worker.stop()
             }
+        }, within: 5)
+        if !closed {
+            logError("a session did not close in time")
+            code = kExitRestart
         }
-        traceQueue.sync { drainTrace() }
         let written = DispatchSemaphore(value: 0)
-        traceFileQueue.async { [trace] in
-            trace.flush()
-            written.signal()
+        traceQueue.async { [self] in
+            // Only a complete trace gets the mark check-trace.py looks for.
+            if drainTrace(), closed { trace.note("daemon stopped") }
+            traceFileQueue.async { [self] in
+                trace.flush()
+                written.signal()
+            }
         }
         if written.wait(timeout: .now() + 5) == .timedOut {
             logError("the trace could not be written in time")

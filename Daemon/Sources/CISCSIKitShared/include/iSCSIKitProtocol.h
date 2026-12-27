@@ -10,7 +10,7 @@
 
 // Bumped on any incompatible change. The daemon must call Hello first; the
 // dext refuses every other method until both sides agree.
-#define ISCSIKIT_PROTOCOL_VERSION 2
+#define ISCSIKIT_PROTOCOL_VERSION 3
 
 // One IOConnectCallStructMethod round trip carries at most this much payload.
 // Must match the HBA's reported maximum segment byte count.
@@ -63,7 +63,8 @@ enum ISCSIKitSelector {
     // Targets outlive the daemon, so a new one must not serve another LUN
     // under an id the kernel still has mounted: kIOReturnExclusiveAccess when
     // the id belongs to something else. Identity 0 only asks whether it is
-    // free: success, or kIOReturnBusy until an unregister has finished.
+    // free: success, or kIOReturnBusy until an unregister has finished. An id
+    // whose removal failed stays busy; only another unregister can free it.
     kISCSIKitMethodClaimTarget = 9,
     // Stops the driver so that macOS starts the version that replaced it;
     // otherwise an upgrade only takes effect at the next restart.
@@ -81,7 +82,7 @@ enum ISCSIKitEventType {
     kISCSIKitEvReceived = 1,         // UserProcessParallelTask; value = requested bytes, code = direction
     kISCSIKitEvBufferFailed = 2,     // no data buffer or staging failed; code = kern_return
     kISCSIKitEvNoClient = 3,         // no daemon connected; task failed
-    kISCSIKitEvSlotReserved = 4,     // value = pending count after reserving
+    kISCSIKitEvSlotReserved = 4,     // value = pending count after reserving, code = timeout in ms
     kISCSIKitEvNoSlot = 5,           // all slots busy; task failed
     kISCSIKitEvNotifyOK = 6,         // AsyncCompletion issued (its delivery is not observable)
     kISCSIKitEvNotifyNoCallback = 7, // no callback registered; task failed
@@ -94,8 +95,20 @@ enum ISCSIKitEventType {
     kISCSIKitEvDisconnectFailed = 14,// daemon went away; task failed
     kISCSIKitEvDeadlineExpired = 15, // no answer in time; task failed. extra = 1 if the daemon held it
     kISCSIKitEvClientFenced = 16,    // a delivered write expired: client cut off. seq = that write
+    kISCSIKitEvDeadlineLatched = 17, // expired inside a kernel call of ours; ends when that returns
+    kISCSIKitEvTimerFailed = 18,     // the deadline timer was refused; code = kern_return. seq = 0
+    kISCSIKitEvTargetRefused = 19,   // no such target, or going away; failed at once, no Completed
+    kISCSIKitEvTaskManagement = 20,  // abort or reset asked for, and rejected. seq = 0,
+                                     // code = ISCSIKitTaskManagement, value = target
+    kISCSIKitEvTargetStuck = 21,     // removal failed; the id is not reused. seq = 0, value = target
 };
-// Every failure above still ends in kISCSIKitEvCompleted.
+// Every failure of a task above still ends in kISCSIKitEvCompleted, except
+// TargetRefused.
+
+enum ISCSIKitTaskManagement {
+    kISCSIKitAbortTask = 1, kISCSIKitAbortTaskSet = 2, kISCSIKitClearACA = 3,
+    kISCSIKitClearTaskSet = 4, kISCSIKitLogicalUnitReset = 5, kISCSIKitTargetReset = 6,
+};
 
 typedef struct ISCSIKitStats {
     uint64_t received, notified, notifyFailed, dequeued, completed;
@@ -103,6 +116,9 @@ typedef struct ISCSIKitStats {
     uint64_t expired;        // failed by deadline
     uint64_t staleResponses; // responses that matched no task
     uint64_t pending, inFlight, completing, maxPending, oldestPendingAgeMs;
+    uint64_t busy;           // inside a kernel call: admitting or dequeuing
+    uint64_t timerFailures;
+    uint64_t stuckTargets;
 } ISCSIKitStats;
 
 typedef struct ISCSIKitEvent {
@@ -139,8 +155,7 @@ typedef struct ISCSIKitTaskDescriptor {
     uint8_t reserved[2];
     uint64_t seq;          // dext sequence number, unique for the dext's life
     uint64_t clientEpoch;  // echo back in the response
-    uint32_t timeoutMs;    // answer within this, or invalidate the session
-    uint32_t reserved2;
+    uint64_t deadlineNs;   // CLOCK_UPTIME_RAW. Answer before it, or drop the session
     // uint8_t dataOut[transferLength] follows when direction == kISCSIKitWrite
 } ISCSIKitTaskDescriptor;
 

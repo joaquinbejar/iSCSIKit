@@ -178,6 +178,20 @@ public final class Initiator {
         return Int(iscsi_get_nops_in_flight(context))
     }
 
+    /// LOGICAL UNIT RESET: when it is confirmed, no command received before it,
+    /// on any session, is left to run. Throws unless it is: a target that will
+    /// not confirm it must not be written to.
+    public func endEarlierCommands(lun: Int32) throws {
+        guard iscsi_task_mgmt_lun_reset_sync(context, UInt32(lun)) == 0 else {
+            throw ISCSIError.libiscsi("the target did not confirm the end of earlier commands: \(lastError())")
+        }
+        // The reset is announced to us too, as a unit attention.
+        for _ in 0..<5 {
+            let ready = try execute(lun: lun, cdb: Data(count: 6), direction: .none, transferLength: 0)
+            guard ready.status == 0x02, ready.sense.count > 2, ready.sense[2] & 0x0F == 0x06 else { return }
+        }
+    }
+
     public func disconnect() {
         iscsi_disconnect(context)
     }
@@ -223,35 +237,57 @@ public final class Initiator {
     public func identity(of url: TargetURL, capacity: TargetCapacity) throws -> UInt64 {
         var data = Data("\(url.target)\n\(url.lun)\n\(capacity.blocks)\n\(capacity.blockSize)\n".utf8)
         if let page = try vitalProductData(lun: url.lun, page: 0x83) {
-            data += Self.logicalUnitDesignators(page)
+            data += try Self.logicalUnitDesignators(page)
         }
         if let page = try vitalProductData(lun: url.lun, page: 0x80) { data += page.dropFirst(4) }
         return SHA256.hash(data: data).prefix(8).reduce(0) { $0 << 8 | UInt64($1) } | 1
     }
 
-    /// nil when the target says it does not have the page. Anything else is no
-    /// answer: taking it for one would give the LUN a wrong identity.
+    /// nil when the target says it does not have the page. Anything else that is
+    /// not the whole page throws: taking it for an answer would give the LUN a
+    /// wrong identity.
     private func vitalProductData(lun: Int32, page: UInt8) throws -> Data? {
-        let result = try execute(lun: lun, cdb: Data([0x12, 1, page, 0, 255, 0]),
-                                 direction: .read, transferLength: 255)
-        if result.status == 0x02, result.sense.count > 2, result.sense[2] & 0x0F == 0x05 { return nil }
-        guard result.status == 0 else {
-            throw ISCSIError.libiscsi("INQUIRY page 0x\(String(page, radix: 16)): status \(result.status)")
+        var allocation = 255
+        while true {
+            let cdb = Data([0x12, 1, page, UInt8(allocation >> 8), UInt8(allocation & 0xFF), 0])
+            let result = try execute(lun: lun, cdb: cdb, direction: .read,
+                                     transferLength: UInt32(allocation))
+            if result.status == 0x02, result.sense.count > 2, result.sense[2] & 0x0F == 0x05 { return nil }
+            guard result.status == 0 else {
+                throw ISCSIError.libiscsi("INQUIRY page 0x\(String(page, radix: 16)): status \(result.status)")
+            }
+            let length = try Self.vitalProductDataLength(result.dataIn, page: page)
+            if result.dataIn.count >= length { return result.dataIn.prefix(length) }
+            guard length > allocation, length <= 0xFFFF else {
+                throw ISCSIError.libiscsi("INQUIRY page 0x\(String(page, radix: 16)): "
+                                          + "\(result.dataIn.count) of \(length) bytes")
+            }
+            allocation = length
         }
-        guard result.dataIn.count > 4, result.dataIn[1] == page else { return nil }
-        return result.dataIn
+    }
+
+    /// Length of the whole page, header included, as its header states it.
+    static func vitalProductDataLength(_ data: Data, page: UInt8) throws -> Int {
+        let header = [UInt8](data.prefix(4))
+        guard header.count == 4, header[1] == page else {
+            throw ISCSIError.libiscsi("INQUIRY page 0x\(String(page, radix: 16)): not that page")
+        }
+        return 4 + (Int(header[2]) << 8 | Int(header[3]))
     }
 
     /// The designators of page 0x83 that name the logical unit. The others name
     /// the port, and change with the path.
-    static func logicalUnitDesignators(_ page: Data) -> Data {
+    static func logicalUnitDesignators(_ page: Data) throws -> Data {
         let bytes = [UInt8](page)
-        guard bytes.count > 4 else { return Data() }
-        let end = min(bytes.count, 4 + (Int(bytes[2]) << 8 | Int(bytes[3])))
+        guard try bytes.count == vitalProductDataLength(page, page: 0x83) else {
+            throw ISCSIError.libiscsi("INQUIRY page 0x83 is incomplete")
+        }
         var found = Data(), at = 4
-        while at + 4 <= end {
+        while at < bytes.count {
+            guard at + 4 <= bytes.count, at + 4 + Int(bytes[at + 3]) <= bytes.count else {
+                throw ISCSIError.libiscsi("INQUIRY page 0x83: a designator is cut short")
+            }
             let next = at + 4 + Int(bytes[at + 3])
-            guard next <= end else { break }
             if bytes[at + 1] & 0x30 == 0 { found += bytes[at..<next] }
             at = next
         }

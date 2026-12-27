@@ -10,7 +10,9 @@ Faults, each affecting one READ or WRITE:
   hang    never answers
   silent  the connection goes silent, pings included
   late    executes, then drops the connection without answering
-Without --control, the first access to blocks 1000 to 1003 triggers them in
+  slow    a WRITE is executed 3 s later, whatever happens to its connection,
+          unless a LOGICAL UNIT RESET ends it first
+Without --control, the first access to blocks 1000 to 1004 triggers them in
 that order. With --control FILE, the next access after FILE appears takes the
 fault named in it and removes the file.
 """
@@ -20,12 +22,26 @@ parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.R
 parser.add_argument("--port", type=int, default=0)
 parser.add_argument("--mib", type=int, default=2)
 parser.add_argument("--control")
+parser.add_argument("--refuse-reset", action="store_true", help="answer resets with 'not supported'")
 args = parser.parse_args()
 
 BLOCK, BLOCKS = 512, args.mib * 2048
-FAULTS = {1000: "drop", 1001: "hang", 1002: "silent", 1003: "late"}
+FAULTS = {1000: "drop", 1001: "hang", 1002: "silent", 1003: "late", 1004: "slow"}
 disk = bytearray(BLOCK * BLOCKS)
 used, lock = set(), threading.Lock()
+resets = 0  # LOGICAL UNIT RESETs so far
+
+
+def execute_late(lba, data):
+    before = resets
+
+    def run():
+        if resets == before:
+            disk[lba * BLOCK:lba * BLOCK + len(data)] = data
+            say(f"executed {lba}")
+        else:
+            say(f"aborted {lba}")
+    threading.Timer(3, run).start()
 
 
 def say(text):
@@ -62,9 +78,11 @@ def receive(s, n):
 class Connection:
     def __init__(self, s):
         self.s, self.stat, self.cmd, self.silent = s, 1, 0, False
+        self.attention = resets  # resets already reported to this session
 
-    def send(self, opcode, flags, itt, status=0, data=b"", ttt=0, tail=b"", isid=b"\0" * 8, count=True):
-        h = struct.pack(">BBBB", opcode, flags, 0, status) + struct.pack(">I", len(data)) + isid
+    def send(self, opcode, flags, itt, status=0, data=b"", ttt=0, tail=b"", isid=b"\0" * 8, count=True,
+             response=0):
+        h = struct.pack(">BBBB", opcode, flags, response, status) + struct.pack(">I", len(data)) + isid
         h += struct.pack(">IIIII", itt, ttt, self.stat, self.cmd, self.cmd + 64) + tail.ljust(12, b"\0")
         if count:
             self.stat += 1
@@ -98,6 +116,10 @@ class Connection:
         if op in (0x28, 0x2A):
             lba, blocks = struct.unpack(">I", cdb[2:6])[0], struct.unpack(">H", cdb[7:9])[0]
         out = b""
+        if op != 0x12 and self.attention != resets:
+            self.attention = resets
+            sense = bytes([0x70, 0, 6, 0, 0, 0, 0, 10, 0, 0, 0, 0, 0x29, 0]).ljust(18, b"\0")
+            return self.send(0x21, 0x80, itt, 2, struct.pack(">H", 18) + sense)
         if op == 0x12 and cdb[1] & 1:
             pages = {0x00: b"\x00\x80\x83", 0x80: b"FAKE0001",
                      0x83: b"\x01\x03\x00\x08" + bytes.fromhex("5000000000000001")}
@@ -131,6 +153,8 @@ class Connection:
             if fault == "silent":
                 self.silent = True
                 return
+            if fault == "slow":
+                return execute_late(lba, data)
             if reading:
                 out = bytes(disk[lba * BLOCK:(lba + blocks) * BLOCK])
             else:
@@ -148,6 +172,16 @@ class Connection:
         else:
             self.send(0x21, 0x80, itt)
 
+    def task_management(self, h):
+        global resets
+        if not h[0] & 0x40:
+            self.cmd = struct.unpack(">I", h[24:28])[0] + 1
+        supported = h[1] & 0x7F == 5 and not args.refuse_reset
+        if supported:
+            resets += 1
+            say("reset")
+        self.send(0x22, 0x80, struct.unpack(">I", h[16:20])[0], response=0 if supported else 5)
+
     def serve(self):
         try:
             while True:
@@ -161,6 +195,8 @@ class Connection:
                     self.login(h, data)
                 elif op == 0x01:
                     self.command(h, data)
+                elif op == 0x02:
+                    self.task_management(h)
                 elif op == 0x00:
                     if not h[0] & 0x40:
                         self.cmd = struct.unpack(">I", h[24:28])[0] + 1

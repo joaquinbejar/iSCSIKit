@@ -13,12 +13,14 @@ final class LiveSessionTests: XCTestCase, @unchecked Sendable {
     private var outcomes: [UInt64: [CommandOutcome]] = [:]
     private var seq: UInt64 = 0
 
-    override func setUpWithError() throws {
+    override func setUpWithError() throws { try launch() }
+
+    private func launch(_ arguments: [String] = [], writable: Bool = true) throws {
         let script = URL(fileURLWithPath: #filePath)
             .appendingPathComponent("../../../../Tests/fake-target/fake_target.py").standardized
         target = Process()
         target.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
-        target.arguments = [script.path]
+        target.arguments = [script.path] + arguments
         let pipe = Pipe()
         target.standardOutput = pipe
         pipe.fileHandleForReading.readabilityHandler = { [weak self] handle in
@@ -31,7 +33,7 @@ final class LiveSessionTests: XCTestCase, @unchecked Sendable {
                                       lun: 0, chap: nil, targetChap: nil)
         let queue = queue
         worker = SessionWorker(
-            makeTransport: { LibiscsiTransport(url: url, queue: queue) },
+            makeTransport: { LibiscsiTransport(url: url, queue: queue, endEarlierCommands: writable) },
             runLater: { queue.async(execute: $0) },
             now: { clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1_000_000 },
             report: { [weak self] command, outcome in
@@ -56,6 +58,13 @@ final class LiveSessionTests: XCTestCase, @unchecked Sendable {
         let grown = TargetCapacity(blocks: capacity.blocks + 1, blockSize: capacity.blockSize)
         XCTAssertNotEqual(identity, try initiator.identity(of: url, capacity: grown))
         initiator.disconnect()
+    }
+
+    private func forget() {
+        lock.withLock {
+            log = []
+            outcomes = [:]
+        }
     }
 
     override func tearDown() {
@@ -135,9 +144,79 @@ final class LiveSessionTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(events("write"), ["1003"])
     }
 
+    private func overwriteASlowWrite() -> UInt64 {
+        guard case .timedOut(sent: true)? = outcome(submit(lba: 1004, write: 1, timeout: 500)) else {
+            XCTFail("not timed out")
+            return 0
+        }
+        guard case .answered(let r)? = outcome(submit(lba: 1004, write: 2)), r.status == 0 else {
+            XCTFail("not rewritten")
+            return 0
+        }
+        XCTAssertTrue(wait { self.events("executed").count + self.events("aborted").count == 1 })
+        return submit(lba: 1004)
+    }
+
+    /// The target still has a write we gave up on. Its retry must be the last word.
+    func testAnEarlierWriteNeverLandsOnTopOfItsRetry() {
+        assertData(overwriteASlowWrite(), 2)
+        XCTAssertEqual(events("aborted"), ["1004"])
+    }
+
+    /// The same without the reset: this is what it prevents on a target that
+    /// does not end the commands of a replaced session.
+    func testWithoutTheResetItWouldLand() throws {
+        tearDown()
+        forget()
+        try launch(writable: false)
+        assertData(overwriteASlowWrite(), 1)
+    }
+
+    func testTargetThatRefusesTheResetIsNotWritten() throws {
+        tearDown()
+        forget()
+        XCTAssertThrowsError(try launch(["--refuse-reset"]))
+        XCTAssertEqual(events("write"), [])
+    }
+
+    /// What the socket had not sent yet is discarded, not delivered later.
+    func testAbortDiscardsUnsentOutput() throws {
+        var pair: [Int32] = [socket(AF_INET, SOCK_STREAM, 0), socket(AF_INET, SOCK_STREAM, 0)]
+        var address = sockaddr_in()
+        address.sin_family = sa_family_t(AF_INET)
+        address.sin_addr.s_addr = UInt32(0x7F00_0001).bigEndian
+        var size = socklen_t(MemoryLayout<sockaddr_in>.size)
+        withUnsafeMutablePointer(to: &address) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                XCTAssertEqual(Darwin.bind(pair[0], $0, size), 0)
+                XCTAssertEqual(listen(pair[0], 1), 0)
+                XCTAssertEqual(getsockname(pair[0], $0, &size), 0)
+                XCTAssertEqual(Darwin.connect(pair[1], $0, size), 0)
+            }
+        }
+        let peer = accept(pair[0], nil, nil)
+        pair.append(peer)
+        let copy = dup(pair[1])
+        defer { (pair + [copy]).forEach { Darwin.close($0) } }
+        try LibiscsiTransport.discardOutputOnClose(pair[1])
+        _ = fcntl(pair[1], F_SETFL, O_NONBLOCK)
+        let chunk = [UInt8](repeating: 1, count: 65_536)
+        var queued = 0
+        while case let n = Darwin.write(pair[1], chunk, chunk.count), n > 0 { queued += n }
+        LibiscsiTransport.abort(pair[1])  // `copy` is still open
+        var received = 0, last = 0
+        var buffer = [UInt8](repeating: 0, count: 65_536)
+        repeat {
+            last = Darwin.read(peer, &buffer, buffer.count)
+            received += max(last, 0)
+        } while last > 0
+        XCTAssertEqual(last, -1, "closed in order, so everything was delivered")
+        XCTAssertLessThan(received, queued)
+    }
+
     func testUnansweredCommand() {
         let start = Date()
-        guard case .timedOut? = outcome(submit(lba: 1001, timeout: 1000)) else { return XCTFail("not timed out") }
+        guard case .timedOut(sent: true)? = outcome(submit(lba: 1001, timeout: 1000)) else { return XCTFail("not timed out") }
         XCTAssertLessThan(Date().timeIntervalSince(start), 5)
         assertData(submit(lba: 1001), 0)
     }

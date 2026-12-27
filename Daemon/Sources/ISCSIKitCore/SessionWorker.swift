@@ -33,12 +33,15 @@ public enum CommandOutcome: Sendable {
     case answered(Initiator.RawResult)
     /// The session was lost before an answer, or the command was never sent.
     case transportFailure(String)
-    case timedOut
+    /// No answer by the deadline. `sent`: it had left this Mac, so the target may
+    /// have run it, or may still do so until the next login succeeds.
+    case timedOut(sent: Bool)
 }
 
 /// One logged-in connection. Used once: after `close` a new one is made.
 public protocol SCSITransport: AnyObject {
-    /// Logs in. Blocks for a few seconds at most.
+    /// Logs in, and returns only once nothing sent on an earlier session can
+    /// still be executed. Blocks for some seconds.
     func login() throws
     /// Queues a command. The completion may run at any later point, also from
     /// inside `close`.
@@ -50,17 +53,26 @@ public protocol SCSITransport: AnyObject {
     func close()
     /// The connection broke. May be called from inside `send` or a completion.
     var onFailure: ((String) -> Void)? { get set }
+    /// Asked before writing queued output: true once a command on this session is
+    /// past its deadline, and then nothing more may leave (the process may have
+    /// been stopped for a while).
+    var isOverdue: (() -> Bool)? { get set }
 }
 
 /// Runs one target's commands and survives losing its session.
 ///
 /// Every submitted command is reported exactly once. Commands on the wire when
 /// a session is lost are never resent: whether the target ran them is unknown,
-/// and the kernel retries what it wants. A retry can only go out on a new
-/// session, and logging in with the same ISID makes the target drop the old one,
-/// so a late write never lands on top of it. Lost commands are reported once the
-/// new session is up, or at their deadline: reporting them earlier would burn
-/// the kernel's few retries during the outage. Commands not yet sent wait.
+/// and the kernel retries what it wants. Lost commands are reported once the new
+/// session is up, or at their deadline: reporting them earlier would burn the
+/// kernel's few retries during the outage. Commands not yet sent wait.
+///
+/// Reporting a write as failed does not mean that the target will not run it.
+/// What holds is the order: after a command is lost, nothing is sent until
+/// `login` has succeeded, and that ends whatever the target still had. So a late
+/// write can land before the kernel's retry, never on top of it. Holding the
+/// report until then would add nothing to that, and an outage of one target
+/// would make the driver cut off the daemon that serves all of them.
 ///
 /// Not thread safe: everything runs on the session's queue. The transport is
 /// never replaced from inside one of its callbacks.
@@ -111,7 +123,7 @@ public final class SessionWorker: @unchecked Sendable {
         if stopped {
             report(command, .transportFailure("session closed"))
         } else if command.deadline <= now() {
-            report(command, .timedOut)
+            report(command, .timedOut(sent: false))
         } else if transport == nil || recoveryScheduled {
             waiting.append(command)
         } else {
@@ -169,6 +181,11 @@ public final class SessionWorker: @unchecked Sendable {
         fresh.onFailure = { [weak self] reason in
             guard let self, self.generation == mine else { return }
             self.reset(reason)
+        }
+        fresh.isOverdue = { [weak self] in
+            guard let self, self.generation == mine else { return true }
+            let time = self.now()
+            return self.onWire.values.contains { $0.deadline <= time }
         }
         do {
             try fresh.login()
@@ -251,12 +268,13 @@ public final class SessionWorker: @unchecked Sendable {
     /// Without a session there is nothing better to wait for than the deadline.
     private func expire() {
         let time = now()
-        let ended = lost.map(\.command).filter { $0.deadline <= time }
-            + waiting.filter { $0.deadline <= time }
-        guard !ended.isEmpty else { return }
+        let sent = lost.map(\.command).filter { $0.deadline <= time }
+        let unsent = waiting.filter { $0.deadline <= time }
+        guard !sent.isEmpty || !unsent.isEmpty else { return }
         lost.removeAll { $0.command.deadline <= time }
         waiting.removeAll { $0.deadline <= time }
-        for command in ended { report(command, .timedOut) }
+        for command in sent { report(command, .timedOut(sent: true)) }
+        for command in unsent { report(command, .timedOut(sent: false)) }
     }
 }
 
@@ -281,5 +299,27 @@ public enum CompletionError: Equatable, Sendable {
              0xFFFF_FECC: self = .detached    // MIG_SERVER_DIED
         default: self = .failTask
         }
+    }
+}
+
+/// Closing things that may be stuck.
+public enum BoundedClose {
+    public struct Work {
+        let queue: DispatchQueue
+        let body: @Sendable () -> Void
+
+        public init(on queue: DispatchQueue, _ body: @escaping @Sendable () -> Void) {
+            self.queue = queue
+            self.body = body
+        }
+    }
+
+    /// Runs each block on its queue and waits for all of them, at most `seconds`.
+    /// False: some have not finished. They are left behind; the caller is about
+    /// to exit, and that closes what they held.
+    public static func run(_ work: [Work], within seconds: Double) -> Bool {
+        let group = DispatchGroup()
+        for item in work { item.queue.async(group: group, execute: item.body) }
+        return group.wait(timeout: .now() + seconds) == .success
     }
 }

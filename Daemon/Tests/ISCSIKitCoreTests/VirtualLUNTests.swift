@@ -36,8 +36,8 @@ final class VirtualLUNTests: XCTestCase {
     func testOnlyLogicalUnitDesignatorsCount() {
         let unit: [UInt8] = [1, 0x03, 0, 2, 0xAA, 0xBB], port: [UInt8] = [1, 0x94, 0, 4, 0, 0, 0, 1]
         let page = Data([0, 0x83, 0, UInt8(unit.count + port.count)] + unit + port)
-        XCTAssertEqual(Initiator.logicalUnitDesignators(page), Data(unit))
-        // A length running past the page is ignored, not read.
-        XCTAssertEqual(Initiator.logicalUnitDesignators(Data([0, 0x83, 0, 40, 1, 3, 0, 36, 1])), Data())
+        XCTAssertEqual(try Initiator.logicalUnitDesignators(page), Data(unit))
+        // A length running past the page is an error, not a page without names.
+        XCTAssertThrowsError(try Initiator.logicalUnitDesignators(Data([0, 0x83, 0, 40, 1, 3, 0, 36, 1])))
     }
 }

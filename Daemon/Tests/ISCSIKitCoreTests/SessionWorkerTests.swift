@@ -15,6 +15,7 @@ private final class FakeTransport: SCSITransport {
     var loginFails = false, sendFails = false, pingFails = false, closed = false
     var pending: [(seq: UInt64, done: (Result<Initiator.RawResult, Error>) -> Void)] = []
     var onFailure: ((String) -> Void)?
+    var isOverdue: (() -> Bool)?
 
     func login() throws { if loginFails { throw Failure() } }
     func send(_ command: SCSICommand,
@@ -60,7 +61,7 @@ final class SessionWorkerTests: XCTestCase {
                 let text = switch outcome {
                 case .answered: "answered"
                 case .transportFailure: "failed"
-                case .timedOut: "timedOut"
+                case .timedOut(let sent): sent ? "unknown" : "timedOut"
                 }
                 reports[command.seq, default: []].append(text)
             })
@@ -115,7 +116,7 @@ final class SessionWorkerTests: XCTestCase {
         time = 1000
         worker.tick()
         runLater()
-        XCTAssertEqual(reports, [1: ["timedOut"], 2: ["failed"]])
+        XCTAssertEqual(reports, [1: ["unknown"], 2: ["failed"]])
     }
 
     func testOutageHoldsCommandsUntilTheirDeadline() {
@@ -127,13 +128,83 @@ final class SessionWorkerTests: XCTestCase {
         XCTAssertEqual(reports, [:])
         time = 10_000
         worker.tick()
-        XCTAssertEqual(reports, [1: ["timedOut"]])
+        XCTAssertEqual(reports, [1: ["unknown"]])
         prepare = { _ in }
         time = 19_000
         worker.tick()
         XCTAssertEqual(transports.last?.pending.map(\.seq), [2])
         transports.last?.answer()
-        XCTAssertEqual(reports, [1: ["timedOut"], 2: ["answered"]])
+        XCTAssertEqual(reports, [1: ["unknown"], 2: ["answered"]])
+    }
+
+    /// A write of unknown result, and a target that cannot be reached: it is
+    /// reported at its deadline, but its retry leaves only after a login.
+    func testNothingFollowsAnUnknownWriteUntilALogin() {
+        prepare = { $0.loginFails = true }
+        worker.submit(command(1, deadline: 1000))
+        time = 1000
+        worker.tick()
+        runLater()
+        XCTAssertEqual(reports, [1: ["unknown"]])
+        worker.submit(command(2, deadline: 200_000))  // the kernel's retry
+        for _ in 0..<60 {
+            time += 1000
+            worker.tick()
+            runLater()
+        }
+        XCTAssertGreaterThan(transports.count, 2)
+        XCTAssertTrue(transports.dropFirst().allSatisfy { $0.closed && $0.pending.isEmpty })
+        XCTAssertEqual(reports, [1: ["unknown"]])
+        prepare = { _ in }
+        time += 15_000
+        worker.tick()
+        XCTAssertEqual(transports.last?.pending.map(\.seq), [2])
+    }
+
+    func testDequeueThatUsedUpTheTimeIsNeverSent() {
+        time = 5000
+        worker.submit(command(1, deadline: 5000))
+        XCTAssertEqual(reports, [1: ["timedOut"]])
+        XCTAssertTrue(transports[0].pending.isEmpty)
+    }
+
+    /// Late but true: it is passed on while the session lives, and dropped once
+    /// the session has been given up.
+    func testGoodAfterTheDeadline() {
+        worker.submit(command(1, deadline: 1000))
+        time = 1500
+        transports[0].answer()
+        XCTAssertEqual(reports, [1: ["answered"]])
+
+        worker.submit(command(2, deadline: 2000))
+        let late = transports[0].pending[0].done
+        time = 2000
+        worker.tick()
+        runLater()
+        late(.success(good))
+        XCTAssertEqual(reports[2], ["unknown"])
+    }
+
+    func testOverdueSessionMayNotSend() {
+        worker.submit(command(1, deadline: 1000))
+        XCTAssertEqual(transports[0].isOverdue?(), false)
+        time = 1000
+        XCTAssertEqual(transports[0].isOverdue?(), true)
+        worker.tick()
+        runLater()
+        XCTAssertEqual(transports[0].isOverdue?(), true, "replaced sessions never send")
+        XCTAssertEqual(transports[1].isOverdue?(), false)
+    }
+
+    func testClosingDoesNotWaitForAStuckSession() {
+        let stuck = DispatchQueue(label: "stuck"), healthy = DispatchQueue(label: "healthy")
+        let release = DispatchSemaphore(value: 0), closed = DispatchSemaphore(value: 0)
+        stuck.async { release.wait() }
+        XCTAssertFalse(BoundedClose.run([.init(on: stuck) {}, .init(on: healthy) { closed.signal() }],
+                                        within: 0.2))
+        XCTAssertEqual(closed.wait(timeout: .now()), .success)
+        release.signal()
+        XCTAssertTrue(BoundedClose.run([.init(on: stuck) {}, .init(on: healthy) {}], within: 10))
     }
 
     func testLoginBackoff() {

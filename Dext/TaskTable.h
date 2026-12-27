@@ -47,6 +47,7 @@ public:
         uint64_t admittedAt = 0;
         uint64_t deadline = kNoDeadline;
         bool delivered = false;  // the daemon holds the descriptor
+        bool lateReported = false;
         Payload payload = {};
     };
 
@@ -172,6 +173,20 @@ public:
     }
 
     // MARK: Ends that do not come from the daemon
+
+    // A task past its deadline that cannot be ended yet because a kernel call of
+    // ours has not returned. The deadline is when the decision is taken; for
+    // these the end comes when that call returns. Each is returned once.
+    const Slot * takeLate(uint64_t now)
+    {
+        for (auto & slot : slots_) {
+            if (busy(slot) && slot.deadline <= now && !slot.lateReported) {
+                slot.lateReported = true;
+                return &slot;
+            }
+        }
+        return nullptr;
+    }
 
     // Next task whose deadline has passed. Call until nullptr.
     Slot * takeExpired(uint64_t now)

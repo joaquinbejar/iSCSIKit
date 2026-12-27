@@ -88,6 +88,11 @@ final class TraceLog: @unchecked Sendable {
         case kISCSIKitEvDisconnectFailed.rawValue: return "DisconnectFailed"
         case kISCSIKitEvDeadlineExpired.rawValue: return "DeadlineExpired"
         case kISCSIKitEvClientFenced.rawValue: return "ClientFenced"
+        case kISCSIKitEvDeadlineLatched.rawValue: return "DeadlineLatched"
+        case kISCSIKitEvTimerFailed.rawValue: return "TimerFailed"
+        case kISCSIKitEvTargetRefused.rawValue: return "TargetRefused"
+        case kISCSIKitEvTaskManagement.rawValue: return "TaskManagement"
+        case kISCSIKitEvTargetStuck.rawValue: return "TargetStuck"
         default: return "Unknown\(type)"
         }
     }
