@@ -70,7 +70,7 @@ final class LiveSessionTests: XCTestCase, @unchecked Sendable {
     override func tearDown() {
         timer?.cancel()
         queue.sync { worker?.stop() }
-        target.terminate()
+        if target.isRunning { target.terminate() }
     }
 
     private func wait(_ seconds: Double = 15, _ condition: () -> Bool) -> Bool {
@@ -259,6 +259,30 @@ final class LiveSessionTests: XCTestCase, @unchecked Sendable {
         guard case .timedOut(sent: true)? = outcome(submit(lba: 1001, timeout: 1000)) else { return XCTFail("not timed out") }
         XCTAssertLessThan(Date().timeIntervalSince(start), 5)
         assertData(submit(lba: 1001), 0)
+    }
+
+    /// With the disk unmounted, the kernel can still poll it. The daemon
+    /// must return a pending TEST UNIT READY before removing that target.
+    func testStopReturnsLostIOAndQueuedReadyProbeBeforeRemoval() {
+        let lost = submit(lba: 1001, timeout: 60_000)
+        XCTAssertTrue(wait { self.events("read").contains("1001") })
+        target.terminate()
+        XCTAssertTrue(wait { !self.target.isRunning && self.queue.sync { !self.worker.isConnected } })
+        let probe = SCSICommand(seq: lost + 1, taskID: lost + 1, targetID: 0, clientEpoch: 1,
+                                cdb: Data(count: 6), direction: .none, transferLength: 0,
+                                payload: Data(), deadline: clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1_000_000 + 60_000)
+        let intake = DispatchQueue(label: "intake")
+        intake.async { self.queue.async { self.worker.submit(probe) } }
+        let close = BoundedClose.Work(on: queue) {
+            self.timer.cancel()
+            self.worker.stop()
+        }
+        XCTAssertTrue(BoundedClose.run([close], after: .init(on: intake) {}, within: 5))
+        for id in [lost, probe.seq] {
+            let results = lock.withLock { outcomes[id, default: []] }
+            XCTAssertEqual(results.count, 1)
+            guard case .transportFailure? = results.first else { return XCTFail("missing close for \(id)") }
+        }
     }
 
     func testSilentPeerIsNoticedByPings() {

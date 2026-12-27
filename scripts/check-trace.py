@@ -64,6 +64,17 @@ def problems_of(evs):
     problems += [f"unknown event {e}" for e in count if ":Unknown" in e]
     if not count["dext:Received"]:
         problems.append("missing dext:Received")
+    if count["daemon:StopPending"]:
+        # Admission closed after unmount. The dext still owns the pending
+        # task and its target drain ends it with DEVICE NOT PRESENT.
+        if (count["daemon:StopPending"] != 1
+                or any(count[step] != 1 for step in CHAIN[:4])
+                or any(count[step] for step in CHAIN[4:-1])
+                or count[REFUSED]
+                or not any(name == "dext:Completed" and rest == " code=0x4 value=0 extra=1"
+                           for name, _, rest in evs)):
+            problems.append("invalid pending task at shutdown")
+        return problems, True
     if count[REFUSED]:
         if count["dext:Completed"]:
             problems.append("refused and also completed")

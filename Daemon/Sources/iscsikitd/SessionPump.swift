@@ -54,6 +54,7 @@ final class SessionPump: @unchecked Sendable {
     private var dextEventsLost: UInt64 = 0  // traceQueue
     private var reported = ISCSIKitStats()  // statsQueue
     private var recoveredTasks = 0          // dextQueue
+    private var acceptingTasks = true       // dextQueue
     private var stopping = false            // stopQueue
     private var powerNotifier: io_object_t = 0
     private var powerRootPort: io_connect_t = 0
@@ -205,6 +206,11 @@ final class SessionPump: @unchecked Sendable {
     // MARK: - From the dext (dextQueue)
 
     private func takeTask(_ taskID: UInt64, seq: UInt64) {
+        guard acceptingTasks else {
+            // Still pending in the dext. Only its target drain can end it.
+            trace.routine("StopPending", seq: seq, task: taskID)
+            return
+        }
         let descriptor: ISCSIKitTaskDescriptor, received: Data?
         do {
             (descriptor, received) = try dext.dequeueTask(taskID, seq: seq)
@@ -258,6 +264,7 @@ final class SessionPump: @unchecked Sendable {
     /// Takes tasks that have waited over 2 s: their notification was lost.
     /// Harmless if it was only late, since a task can be dequeued once.
     private func sweepPending() {
+        guard acceptingTasks else { return }
         let waiting: [(taskID: UInt64, ageMs: UInt64, seq: UInt64)]
         do {
             waiting = try dext.listPending(minAgeMs: 2000)
@@ -310,7 +317,7 @@ final class SessionPump: @unchecked Sendable {
             try complete(response, dataIn)
         } catch {
             switch CompletionError(code: error.dextCode) {
-            case .stale: break  // closed by its deadline; the trace has it
+            case .stale: break  // already closed by the dext
             case .detached: dextGone(error)
             case .failTask:
                 response.outcome = UInt8(kISCSIKitOutcomeTransport.rawValue)
@@ -429,6 +436,11 @@ final class SessionPump: @unchecked Sendable {
             stopping = false
             return
         }
+        // The driver ends every outstanding task when removal starts. First
+        // finish dequeued commands while it can still accept their replies.
+        // If a login or dequeue is stuck, exit for a fresh daemon instead
+        // of racing the old worker against removal.
+        guard closeSessions() else { leave(kExitRestart, closed: false) }
         for targetID in sessions.keys {
             do { try dext.unregisterTarget(targetID) } catch { logError("target \(targetID): \(error)") }
         }
@@ -441,7 +453,7 @@ final class SessionPump: @unchecked Sendable {
             logError("target \(targetID) was not removed: its disk needs this daemon, or a restart of the Mac")
             code = kExitRestart
         }
-        leave(code)
+        leave(code, closed: true)
     }
 
     /// The dext cut us off or went away. Its tasks are already failed there;
@@ -452,24 +464,26 @@ final class SessionPump: @unchecked Sendable {
             guard !stopping else { return }
             stopping = true
             logError("the driver no longer accepts this daemon: \(error); restarting")
-            leave(kExitRestart)
+            leave(kExitRestart, closed: closeSessions())
         }
     }
 
     /// Every wait here is bounded: a session can be stuck logging in, and the
     /// driver takes no other daemon until this process is gone. Exiting closes
     /// the sockets and throws away what they had not sent.
-    private func leave(_ wanted: Int32) -> Never {
-        var code = wanted
-        let closed = BoundedClose.run(sessions.values.map { session in
+    private func closeSessions() -> Bool {
+        let admission = BoundedClose.Work(on: dextQueue) { [self] in acceptingTasks = false }
+        return BoundedClose.run(sessions.values.map { session in
             BoundedClose.Work(on: session.queue) {
                 session.timer?.cancel()
                 session.worker.stop()
             }
-        }, within: 5)
+        }, after: admission, within: 5)
+    }
+
+    private func leave(_ code: Int32, closed: Bool) -> Never {
         if !closed {
-            logError("a session did not close in time")
-            code = kExitRestart
+            logError("task intake or a session did not close in time")
         }
         let written = DispatchSemaphore(value: 0)
         traceQueue.async { [self] in

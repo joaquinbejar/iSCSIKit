@@ -207,6 +207,31 @@ final class SessionWorkerTests: XCTestCase {
         XCTAssertTrue(BoundedClose.run([.init(on: stuck) {}, .init(on: healthy) {}], within: 10))
     }
 
+    func testStopFollowsEverySubmissionAlreadyOnTheIntakeQueue() {
+        let intake = DispatchQueue(label: "intake"), session = DispatchQueue(label: "session")
+        let ordered = DispatchSemaphore(value: 0)
+        intake.async { session.async { ordered.signal() } }
+        let gate = BoundedClose.Work(on: intake) { session.async { ordered.signal() } }
+        let close = BoundedClose.Work(on: session) {
+            XCTAssertEqual(ordered.wait(timeout: .now()), .success)
+            XCTAssertEqual(ordered.wait(timeout: .now()), .success)
+        }
+        XCTAssertTrue(BoundedClose.run([close], after: gate, within: 5))
+    }
+
+    func testStuckIntakeCannotRaceSessionClose() {
+        let intake = DispatchQueue(label: "intake"), session = DispatchQueue(label: "session")
+        let unblock = DispatchSemaphore(value: 0), closed = DispatchSemaphore(value: 0)
+        intake.async { unblock.wait() }
+        let gate = BoundedClose.Work(on: intake) {}
+        let close = BoundedClose.Work(on: session) { closed.signal() }
+        XCTAssertFalse(BoundedClose.run([close], after: gate, within: 0.05))
+        unblock.signal()
+        intake.sync {}
+        session.sync {}
+        XCTAssertEqual(closed.wait(timeout: .now()), .timedOut)
+    }
+
     func testLoginBackoff() {
         prepare = { $0.loginFails = true }
         worker.reset("cable")

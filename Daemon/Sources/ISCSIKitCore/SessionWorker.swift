@@ -304,7 +304,7 @@ public enum CompletionError: Equatable, Sendable {
 
 /// Closing things that may be stuck.
 public enum BoundedClose {
-    public struct Work {
+    public struct Work: Sendable {
         let queue: DispatchQueue
         let body: @Sendable () -> Void
 
@@ -317,9 +317,16 @@ public enum BoundedClose {
     /// Runs each block on its queue and waits for all of them, at most `seconds`.
     /// False: some have not finished. They are left behind; the caller is about
     /// to exit, and that closes what they held.
-    public static func run(_ work: [Work], within seconds: Double) -> Bool {
+    /// An optional first block closes admission on the producer's queue.
+    /// Consumers run only after that block, under the same time budget.
+    public static func run(_ work: [Work], after first: Work? = nil, within seconds: Double) -> Bool {
+        let deadline = DispatchTime.now() + seconds
         let group = DispatchGroup()
+        if let first {
+            first.queue.async(group: group, execute: first.body)
+            guard group.wait(timeout: deadline) == .success else { return false }
+        }
         for item in work { item.queue.async(group: group, execute: item.body) }
-        return group.wait(timeout: .now() + seconds) == .success
+        return group.wait(timeout: deadline) == .success
     }
 }

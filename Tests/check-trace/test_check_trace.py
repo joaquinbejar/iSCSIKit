@@ -98,6 +98,16 @@ class CheckTrace(unittest.TestCase):
                 self.assert_bad([START, *task(1, ["dext Received", step])],
                                 "missing dext:Completed", "--allow-failures")
 
+    def test_pending_at_shutdown_must_be_closed_by_the_driver(self):
+        prefix = [START, *task(1, OK[:4] + ["daemon StopPending"])]
+        closed = "t=2500 src=dext ev=Completed seq=1 task=7 code=0x4 value=0 extra=1"
+        self.assert_bad([*prefix, closed], "failed-but-closed 1")
+        self.assertEqual(self.run_on([*prefix, closed], "--allow-failures")[0], 0)
+        for extra in ([], [closed.replace("0x4", "0x0")],
+                      [closed.replace("extra=1", "extra=2")],
+                      ["t=2200 src=dext ev=DequeueOK seq=1 task=7", closed]):
+            self.assert_bad([*prefix, *extra], "invalid pending task", "--allow-failures")
+
     def test_earlier_daemon_history_is_skipped(self):
         history = "t=999 src=daemon ev=Note dext ring overwrote 900 events (total lost 900)"
         code, out = self.run_on([history, *task(1, without("daemon Callback"), t=100), START,
