@@ -16,6 +16,7 @@ import argparse
 from collections import Counter
 import re
 import sys
+from trace_records import records
 
 EVENT = re.compile(r"t=(\d+) src=dext ev=(Received|Completed|TargetRefused) "
                    r"seq=(\d+) task=(\d+) code=(0x[0-9a-f]+) value=(\d+) extra=(\d+)")
@@ -33,11 +34,7 @@ def check(paths, block_size):
         start, end = None, False
         local = set()
         with open(path, errors="replace") as stream:
-            for line_no, line in enumerate(stream, 1):
-                # libiscsi can end a diagnostic with a newline before the
-                # trace writer adds its own record separator.
-                if line == "\n":
-                    continue
+            for line_no, line in records(stream):
                 if end or not line.endswith("\n") or not line.startswith("t="):
                     errors.append(f"{path}:{line_no} damaged or misplaced record")
                 line = line.rstrip("\n")

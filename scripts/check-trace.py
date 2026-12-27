@@ -23,6 +23,7 @@ skipped.
 """
 import argparse, glob, os, re, sys
 from collections import Counter, defaultdict
+from trace_records import records
 
 CHAIN = ["dext:Received", "dext:SlotReserved", "dext:NotifyOK", "daemon:Callback",
          "dext:DequeueOK", "daemon:DequeueOK", "daemon:Response", "daemon:CompleteRC",
@@ -88,13 +89,17 @@ def check(lines):
     events, first_seen = defaultdict(list), {}
     start, ended = None, False
     lost = stuck = not_found = damaged = alarms = aborts = 0
-    for line in lines:
+    for _, line in records(lines):
         complete_line, line = line.endswith("\n"), line.rstrip("\n")
-        if not line:
+        if ended or not complete_line:
+            damaged += 1
             continue
         if m := NOTE.match(line):
             text = m[2]
             if text == "daemon started":
+                if start is not None:
+                    damaged += 1
+                    continue
                 # The initial ring dump includes callbacks from earlier daemons.
                 # Events with seq=0 cannot be filtered by first_seen below.
                 start = int(m[1])
@@ -106,7 +111,7 @@ def check(lines):
             elif text.startswith("ReadEvents failed"):
                 damaged += 1
             continue
-        if not (m := LINE.match(line)) or not complete_line:
+        if not (m := LINE.match(line)):
             damaged += 1
             continue
         t, name, seq, rest = int(m[1]), f"{m[2]}:{m[3]}", int(m[4]), m[5]

@@ -8,6 +8,8 @@ OK = ["dext Received", "dext SlotReserved", "dext NotifyOK", "daemon Callback",
       "daemon CompleteRC", "dext Completed"]
 START = "t=1000 src=daemon ev=Note daemon started"
 END = "t=9000 src=daemon ev=Note daemon stopped"
+LOG_IN = "t=2700 src=daemon ev=Note target 0: login failed (1): offline"
+DELAY = "; next try in 1000 ms"
 
 
 def task(seq, steps=OK, t=2000, rc="0x0"):
@@ -43,6 +45,13 @@ class CheckTrace(unittest.TestCase):
         code, out = self.run_on([START, *task(1), *task(2)])
         self.assertEqual(code, 0, out)
         self.assertIn("full chain 2", out)
+
+    def test_legacy_login_note_and_only_its_own_continuation(self):
+        lines = [START, *task(1)]
+        self.assertEqual(self.run_on([*lines, LOG_IN, DELAY])[0], 0)
+        for extra in ([DELAY], [LOG_IN, DELAY, DELAY], [LOG_IN, DELAY + " bad"],
+                      [LOG_IN, END, DELAY], [START], [END, *task(2)]):
+            self.assertEqual(self.run_on([*lines, *extra])[0], 1)
 
     def test_every_missing_step_fails_even_if_completed(self):
         for step in OK:
@@ -188,6 +197,12 @@ class DextLifetimes(unittest.TestCase):
         self.assertEqual(code, 0, out)
         self.assertIn("received 1, completed 1", out)
         self.assertIn("WRITE successful 1, max bytes 1048576, 1 MiB 1", out)
+
+    def test_only_a_login_diagnostic_can_continue_on_another_line(self):
+        base = [START, self.received, self.command, self.completed]
+        self.assertEqual(self.run_logs([*base, LOG_IN, DELAY, END])[0], 0)
+        for extra in ([DELAY], [LOG_IN, DELAY, DELAY], [LOG_IN, DELAY + " bad"]):
+            self.assertEqual(self.run_logs([*base, *extra, END])[0], 1)
 
     def test_replay_does_not_hide_duplicates_or_missing_data(self):
         first = [START, self.received, self.command, self.completed]
