@@ -1,16 +1,29 @@
 #!/usr/bin/env python3
-"""A tiny in-memory iSCSI target on 127.0.0.1, for the daemon's session tests.
+"""A tiny in-memory iSCSI target on 127.0.0.1.
+
+For the daemon's session tests, and for exercising the real driver on a test
+Mac without any NAS (iscsi://127.0.0.1:PORT/iqn.test:t/0).
 
 Prints one line per event: "port N", "login ISID", "read LBA", "write LBA".
-Touching these blocks misbehaves, once each:
-  1000  drops the connection without answering
-  1001  never answers
-  1002  the connection goes silent, pings included
-  1003  executes, then drops the connection without answering
+Faults, each affecting one READ or WRITE:
+  drop    drops the connection without answering
+  hang    never answers
+  silent  the connection goes silent, pings included
+  late    executes, then drops the connection without answering
+Without --control, the first access to blocks 1000 to 1003 triggers them in
+that order. With --control FILE, the next access after FILE appears takes the
+fault named in it and removes the file.
 """
-import socket, struct, threading
+import argparse, os, socket, struct, threading
 
-BLOCK, BLOCKS = 512, 4096
+parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+parser.add_argument("--port", type=int, default=0)
+parser.add_argument("--mib", type=int, default=2)
+parser.add_argument("--control")
+args = parser.parse_args()
+
+BLOCK, BLOCKS = 512, args.mib * 2048
+FAULTS = {1000: "drop", 1001: "hang", 1002: "silent", 1003: "late"}
 disk = bytearray(BLOCK * BLOCKS)
 used, lock = set(), threading.Lock()
 
@@ -20,12 +33,20 @@ def say(text):
         print(text, flush=True)
 
 
-def once(lba):
+def fault_for(lba):
     with lock:
-        if lba in range(1000, 1004) and lba not in used:
+        if args.control:
+            try:
+                with open(args.control) as f:
+                    fault = f.read().strip()
+                os.remove(args.control)
+            except FileNotFoundError:
+                return None
+            print(f"fault {fault} {lba}", flush=True)
+            return fault
+        if lba in FAULTS and lba not in used:
             used.add(lba)
-            return lba
-    return 0
+            return FAULTS[lba]
 
 
 def receive(s, n):
@@ -74,26 +95,35 @@ class Connection:
         self.cmd = struct.unpack(">I", h[24:28])[0] + 1
         cdb, op = h[32:48], h[32]
         lba, blocks = struct.unpack(">QI", cdb[2:14])
+        if op in (0x28, 0x2A):
+            lba, blocks = struct.unpack(">I", cdb[2:6])[0], struct.unpack(">H", cdb[7:9])[0]
         out = b""
         if op == 0x12:
             out = bytes([0, 0, 5, 2, 31, 0, 0, 2]) + b"FAKE    TARGET          1.0 "
         elif op == 0x9E:
             out = struct.pack(">QI", BLOCKS - 1, BLOCK).ljust(32, b"\0")
-        elif op in (0x88, 0x8A):
-            say(f"{'read' if op == 0x88 else 'write'} {lba}")
-            fault = once(lba)
-            if fault == 1000:
+        elif op == 0x25:
+            out = struct.pack(">II", BLOCKS - 1, BLOCK)
+        elif op == 0xA0:
+            out = struct.pack(">IIQ", 8, 0, 0)
+        elif op in (0x35, 0x91):
+            pass
+        elif op in (0x88, 0x8A, 0x28, 0x2A):
+            reading = op in (0x88, 0x28)
+            say(f"{'read' if reading else 'write'} {lba}")
+            fault = fault_for(lba)
+            if fault == "drop":
                 raise ConnectionError
-            if fault == 1001:
+            if fault == "hang":
                 return
-            if fault == 1002:
+            if fault == "silent":
                 self.silent = True
                 return
-            if op == 0x88:
+            if reading:
                 out = bytes(disk[lba * BLOCK:(lba + blocks) * BLOCK])
             else:
                 disk[lba * BLOCK:lba * BLOCK + len(data)] = data
-            if fault == 1003:
+            if fault == "late":
                 raise ConnectionError
         elif op != 0:
             sense = bytes([0x70, 0, 5, 0, 0, 0, 0, 10, 0, 0, 0, 0, 0x20, 0]).ljust(18, b"\0")
@@ -128,7 +158,7 @@ class Connection:
         self.s.close()
 
 
-listener = socket.create_server(("127.0.0.1", 0))
+listener = socket.create_server(("127.0.0.1", args.port))
 say(f"port {listener.getsockname()[1]}")
 while True:
     connection, _ = listener.accept()
