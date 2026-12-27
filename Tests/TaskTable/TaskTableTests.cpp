@@ -178,6 +178,7 @@ static void disconnectInEveryState()
     CHECK(completing);
 
     f.t.disconnect(f.epoch);
+    f.t.giveUp();
     int taken = 0;
     while (Slot * s = f.t.takeOrphan()) {
         CHECK(s->reason == EndReason::disconnect);
@@ -303,7 +304,7 @@ struct Model {
     {
         std::string k;
         auto add = [&](uint64_t v) { k += static_cast<char>(v < 255 ? v : 255); };
-        add(t.connected()); add(t.epoch()); add(clientEpoch); add(expired);
+        add(t.connected()); add(t.accepting()); add(t.epoch()); add(clientEpoch); add(expired);
         for (uint32_t i = 0; i < T::capacity(); i++) {
             const auto & s = t.at(i);
             add(static_cast<uint8_t>(s.state)); add(static_cast<uint8_t>(s.reason));
@@ -343,7 +344,7 @@ static std::vector<Event> successors(const Model & m)
             step("admit" + tag, [&](Model & n) {
                 Model::T::Slot * s = nullptr;
                 AdmitResult r = n.t.admit(1, n.id(i), seq, 0, 10, &s);
-                CHECK((r == AdmitResult::noClient) == !m.t.connected());
+                CHECK((r == AdmitResult::noClient) == !m.t.accepting());
                 CHECK(r != AdmitResult::noSlot);
                 n.phase[i] = r == AdmitResult::admitted ? Model::admitted : Model::refused;
             });
@@ -415,9 +416,22 @@ static std::vector<Event> successors(const Model & m)
         step("disconnect", [&](Model & n) {
             n.t.disconnect(n.clientEpoch);
             n.clientEpoch = 0;
-            while (auto * s = n.t.takeOrphan()) n.own(s);
+            while (auto * s = n.t.takeOrphan()) {
+                CHECK(s->reason == EndReason::lost && n.delivered[s->seq - 1]);
+                n.own(s);
+            }
         });
-    } else if (m.connects < 2) {
+        // The daemon dies and never comes back.
+    } else if (m.t.accepting()) {
+        step("giveUp", [&](Model & n) {
+            n.t.giveUp();
+            while (auto * s = n.t.takeOrphan()) n.own(s);
+            for (uint32_t k = 0; k < Model::T::capacity(); k++) {
+                CHECK(n.t.at(k).state != TaskState::pending);
+            }
+        });
+    }
+    if (!m.clientEpoch && m.connects < 2) {
         step("connect", [&](Model & n) {
             n.clientEpoch = n.t.connect();
             n.connects++;
@@ -525,6 +539,45 @@ static void deadlineInsideAKernelCall()
     f.t.finish(first);
     f.t.finish(second);
     CHECK(f.used() == 0);
+}
+
+// A daemon dies and another takes over: it gets what was waiting, each task
+// once, and never what the first one may have sent.
+static void daemonRestart()
+{
+    Fixture f;
+    const uint64_t waiting = f.pending(0, 1), sent = f.inFlight(0, 2);
+    CHECK(f.t.takeUnnotified()->seq == waiting && !f.t.takeUnnotified());
+    CHECK(!f.t.markNotified(waiting));
+    f.t.disconnect(f.epoch);
+    Slot * lost = f.t.takeOrphan();
+    CHECK(lost && lost->seq == sent && lost->reason == EndReason::lost && !f.t.takeOrphan());
+    f.t.finish(lost);
+    const uint64_t retry = f.pending(0, 2);  // accepted with nobody connected
+    CHECK(!f.t.beginDequeue(f.epoch, 1, waiting));  // the dead one gets nothing
+    const uint64_t next = f.t.connect();
+    CHECK(f.t.takeUnnotified() && f.t.takeUnnotified() && !f.t.takeUnnotified());
+    CHECK(f.t.beginDequeue(next, 1, waiting) && !f.t.endDequeue(waiting, true));
+    CHECK(f.t.beginDequeue(next, 2, retry) && !f.t.endDequeue(retry, true));
+    CHECK(!f.t.respond(f.epoch, 0, 1, waiting));
+    CHECK(f.t.respond(next, 0, 1, waiting) && f.t.respond(next, 0, 2, retry));
+    CHECK(f.t.takeExpired(100) == nullptr);  // both completing
+
+    Fixture g;  // waiting does not outlive the deadline
+    g.pending(0, 1, 50);
+    g.t.disconnect(g.epoch);
+    CHECK(!g.t.takeOrphan() && g.t.takeExpired(50));
+
+    Fixture h;  // given up on while it was still logging in: it serves all the same
+    h.t.disconnect(h.epoch);
+    const uint64_t slow = h.t.connect();
+    h.t.giveUp();
+    Slot * s = nullptr;
+    CHECK(h.t.admit(0, 1, 99, 0, 100, &s) == AdmitResult::noClient);
+    h.t.serve(h.epoch);  // the dead one has no say
+    CHECK(!h.t.accepting());
+    h.t.serve(slow);
+    h.pending(0, 1);
 }
 
 static void goodAfterTheDeadline()
@@ -650,11 +703,12 @@ int main()
     removingATarget();
     deadlineInsideAKernelCall();
     goodAfterTheDeadline();
+    daemonRestart();
     targetLifecycle();
     failedRemovalKeepsTheId();
     failedCreationAndRefusals();
     refusedTimerDoesNotStopTheDeadlines();
     size_t distinct = explore(false), reused = explore(true);
-    std::printf("TaskTable: 21 cases, %zu + %zu states explored, all invariants hold\n",
+    std::printf("TaskTable: 22 cases, %zu + %zu states explored, all invariants hold\n",
                 distinct, reused);
 }

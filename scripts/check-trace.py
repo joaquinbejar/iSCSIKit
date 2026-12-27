@@ -28,7 +28,7 @@ CHAIN = ["dext:Received", "dext:SlotReserved", "dext:NotifyOK", "daemon:Callback
          "dext:DequeueOK", "daemon:DequeueOK", "daemon:Response", "daemon:CompleteRC",
          "dext:Response", "dext:Completed"]
 # Failed, and must still reach Completed.
-FAIL = {"dext:BufferFailed", "dext:NoClient", "dext:NoSlot", "dext:NotifyNoCallback",
+FAIL = {"dext:BufferFailed", "dext:NoClient", "dext:NoSlot",
         "dext:DequeueFailed", "dext:DisconnectFailed", "dext:DeadlineExpired",
         "dext:DeadlineLatched", "dext:ClientFenced", "daemon:TransportError"}
 # Failed at once: the kernel ends the task itself, so there is no Completed.

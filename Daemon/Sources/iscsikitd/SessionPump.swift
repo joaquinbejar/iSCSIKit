@@ -42,7 +42,7 @@ final class SessionPump: @unchecked Sendable {
     private let traceFileQueue = DispatchQueue(label: "com.taunais.iscsikit.tracefile")
     private let statsQueue = DispatchQueue(label: "com.taunais.iscsikit.stats")
     private let stopQueue = DispatchQueue(label: "com.taunais.iscsikit.stop")
-    private let trace = TraceLog()
+    private var trace: TraceLog!
     // Set once in run(), before anything else is started.
     private var dext: DextClient!
     private var sessions: [UInt64: Session] = [:]
@@ -68,6 +68,7 @@ final class SessionPump: @unchecked Sendable {
         signal(SIGPIPE, SIG_IGN)
         self.allowWrites = allowWrites
         self.traceTasks = traceTasks
+        trace = TraceLog(full: traceTasks)
         guard entries.count <= Int(ISCSIKIT_MAX_TARGETS) else {
             throw ISCSIError.libiscsi("at most \(ISCSIKIT_MAX_TARGETS) targets")
         }
@@ -101,14 +102,14 @@ final class SessionPump: @unchecked Sendable {
         _ = traceQueue.sync { drainTrace() }
         trace.note("daemon started")
         dext.onTaskPending = { [weak self] taskID, seq in
-            self?.trace.daemon("Callback", seq: seq, task: taskID)
+            self?.trace.routine("Callback", seq: seq, task: taskID)
             self?.takeTask(taskID, seq: seq)
         }
         try dext.registerCallback()
         // Safety net for lost notifications.
         every(1000, on: dextQueue) { [weak self] in self?.sweepPending() }
-        // The dext's ring holds ISCSIKIT_EVENT_RING events, about 7 per task.
-        every(250, on: traceQueue) { [weak self] in _ = self?.drainTrace() }
+        // The dext's ring holds ISCSIKIT_EVENT_RING events, about 6 per task.
+        every(100, on: traceQueue) { [weak self] in _ = self?.drainTrace() }
         every(250, on: traceFileQueue) { [weak self] in self?.trace.flush() }
         every(5000, on: statsQueue) { [weak self] in self?.reportStats() }
 
@@ -203,7 +204,7 @@ final class SessionPump: @unchecked Sendable {
             if CompletionError(code: error.dextCode) == .detached { dextGone(error) }
             return
         }
-        trace.daemon("DequeueOK", seq: seq, task: taskID,
+        trace.routine("DequeueOK", seq: seq, task: taskID,
                      "len=\(descriptor.transferLength) dir=\(descriptor.direction)")
         let direction: Initiator.TransferDirection
         switch UInt32(descriptor.direction) {
@@ -274,7 +275,7 @@ final class SessionPump: @unchecked Sendable {
         var dataIn = Data()
         switch outcome {
         case .answered(let result):
-            trace.daemon("Response", seq: command.seq, task: command.taskID,
+            trace.routine("Response", seq: command.seq, task: command.taskID,
                          "status=0x\(String(result.status, radix: 16)) residual=\(result.residual) "
                          + "dataIn=\(result.dataIn.count)"
                          + (result.sense.isEmpty ? "" : " sense=\(result.sense.map { String(format: "%02x", $0) }.joined())"))
@@ -314,7 +315,7 @@ final class SessionPump: @unchecked Sendable {
     private func complete(_ response: ISCSIKitTaskResponse, _ dataIn: Data) throws {
         do {
             try dext.completeTask(response, dataIn: dataIn)
-            trace.daemon("CompleteRC", seq: response.seq, task: response.taskID,
+            trace.routine("CompleteRC", seq: response.seq, task: response.taskID,
                          "rc=0x0 status=0x\(String(response.status, radix: 16)) bytes=\(response.bytesTransferred)")
         } catch {
             trace.daemon("CompleteRC", seq: response.seq, task: response.taskID,

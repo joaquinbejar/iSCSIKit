@@ -192,7 +192,7 @@ kern_return_t iSCSIKitUserClient::Dispatch(iSCSIKitDext * controller, uint64_t s
         }
         setCallback(ivars, arguments->completion);
         LOG("callback registered");
-        return kIOReturnSuccess;
+        return controller->DaemonServe(this, ivars->epoch);
 
     case kISCSIKitMethodClaimTarget:
         if (arguments->scalarInputCount < 2) {

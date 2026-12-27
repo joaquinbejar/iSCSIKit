@@ -27,7 +27,8 @@
 
 enum ISCSIKitSelector {
     // Async: registers the "task pending" callback. asyncData[0] = controller
-    // task id, asyncData[1] = dext sequence number.
+    // task id, asyncData[1] = dext sequence number. Tasks that were waiting for
+    // a daemon are announced at once: claim the targets first.
     kISCSIKitMethodRegisterCallback = 0,
     // Scalar in: targetID, already claimed. Publishes the SCSI target; no-op
     // if a previous daemon left it published.
@@ -75,17 +76,17 @@ enum ISCSIKitSelector {
 // Diagnostic trace: one event per step of a task's life in the dext. Every
 // event carries the dext's own sequence number (seq), assigned on receipt,
 // because controller task IDs and slots are reused.
-#define ISCSIKIT_EVENT_RING 16384
+#define ISCSIKIT_EVENT_RING 131072  // about a second at full speed
 #define ISCSIKIT_EVENT_BATCH 1024
 
 enum ISCSIKitEventType {
     kISCSIKitEvReceived = 1,         // UserProcessParallelTask; value = requested bytes, code = direction
     kISCSIKitEvBufferFailed = 2,     // no data buffer or staging failed; code = kern_return
-    kISCSIKitEvNoClient = 3,         // no daemon connected; task failed
+    kISCSIKitEvNoClient = 3,         // no daemon for too long; task failed
     kISCSIKitEvSlotReserved = 4,     // value = pending count after reserving, code = timeout in ms
     kISCSIKitEvNoSlot = 5,           // all slots busy; task failed
     kISCSIKitEvNotifyOK = 6,         // AsyncCompletion issued (its delivery is not observable)
-    kISCSIKitEvNotifyNoCallback = 7, // no callback registered; task failed
+    kISCSIKitEvNotifyNoCallback = 7, // daemon going away; the task waits for the next
     kISCSIKitEvDequeueOK = 8,        // value = bytes sent to the daemon
     kISCSIKitEvDequeueFailed = 9,    // code = kern_return (underrun, nospace, mapping, nomem); task failed
     kISCSIKitEvDequeueNotFound = 10, // no pending slot with that task id; seq = 0

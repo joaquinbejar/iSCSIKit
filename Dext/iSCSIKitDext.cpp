@@ -51,6 +51,9 @@ static constexpr uint32_t kDefaultTimeoutMs = 60000;
 static constexpr uint64_t kDeadlineGraceMs = 10000;
 // How long a target may take to give its tasks back before its removal fails.
 static constexpr uint32_t kDrainTimeoutMs = 30000;
+// How long tasks wait for a new daemon when one dies: launchd starts it again
+// after at most 10 s, and it has to log in. Then the disk is given up.
+static constexpr uint64_t kDaemonReturnMs = 40000;
 static constexpr uint64_t kNsPerMs = 1000000;
 
 using iscsikit::AdmitResult;
@@ -97,6 +100,8 @@ struct iSCSIKitDext_IVars {
     iscsikit::DeadlineTicker ticker;
     iscsikit::TargetTable<ISCSIKIT_MAX_TARGETS> targets;
     bool stopping;  // no new client, target or task
+    bool serving;   // a daemon is connected and has registered its callback
+    uint64_t lostAt;  // when the last one that served went away; 0 while serving
     // Event trace (see ISCSIKitEventType). Ring of ISCSIKIT_EVENT_RING
     // entries; ringNext counts every event ever written, so the reader can
     // tell how many it lost.
@@ -249,6 +254,25 @@ static uint32_t takeOrphansLocked(iSCSIKitDext_IVars * v, TaskSlot ** out, uint3
     return count;
 }
 
+// Stops waiting for a daemon that does not come back. The tasks that were
+// waiting are orphans from then on. Caller holds v->lock.
+static bool giveUpIfLostLocked(iSCSIKitDext_IVars * v, uint64_t now)
+{
+    if (v->lostAt == 0 || now < v->lostAt + kDaemonReturnMs * kNsPerMs || !v->table.accepting()) {
+        return false;
+    }
+    v->table.giveUp();
+    return true;
+}
+
+static void daemonLostLocked(iSCSIKitDext_IVars * v)
+{
+    if (v->serving) {
+        v->serving = false;
+        v->lostAt = nowNs();
+    }
+}
+
 bool iSCSIKitDext::init()
 {
     if (!super::init()) {
@@ -360,6 +384,7 @@ kern_return_t IMPL(iSCSIKitDext, Stop)
     IOLockLock(ivars->lock);
     ivars->stopping = true;
     ivars->table.disconnect(ivars->table.epoch());
+    ivars->table.giveUp();
     count = takeOrphansLocked(ivars, orphans, 0);
     IOLockUnlock(ivars->lock);
     for (uint32_t i = 0; i < count; i++) {
@@ -406,6 +431,19 @@ kern_return_t IMPL(iSCSIKitDext, NewUserClient)
 
 #pragma mark - Daemon plumbing
 
+// The task is marked as notified. If the client is going away this has no
+// effect: the task stays pending, and its Stop makes it wait for the next one.
+static void notifyTask(iSCSIKitDext_IVars * v, iSCSIKitUserClient * client, uint64_t taskID,
+                       uint64_t seq)
+{
+    const bool notified = client->NotifyTaskPending(taskID, seq);
+    IOLockLock(v->lock);
+    (notified ? v->stats.notified : v->stats.notifyFailed)++;
+    recordEventLocked(v, notified ? kISCSIKitEvNotifyOK : kISCSIKitEvNotifyNoCallback, seq,
+                      taskID, 0, 0);
+    IOLockUnlock(v->lock);
+}
+
 uint64_t iSCSIKitDext::DaemonConnect(iSCSIKitUserClient * client)
 {
     uint64_t epoch = 0;
@@ -432,6 +470,7 @@ void iSCSIKitDext::DaemonDisconnect(iSCSIKitUserClient * client, uint64_t epoch)
     if (ours) {
         ivars->userClient = nullptr;
         ivars->table.disconnect(epoch);
+        daemonLostLocked(ivars);
         count = takeOrphansLocked(ivars, orphans, 0);
     }
     IOLockUnlock(ivars->lock);
@@ -441,6 +480,32 @@ void iSCSIKitDext::DaemonDisconnect(iSCSIKitUserClient * client, uint64_t epoch)
     if (ours) {
         client->release();
     }
+}
+
+// The daemon can take tasks: hands it those that waited for it.
+kern_return_t iSCSIKitDext::DaemonServe(iSCSIKitUserClient * client, uint64_t epoch)
+{
+    struct { uint64_t taskID, seq; } waiting[kSlotCount];
+    uint32_t count = 0;
+    IOLockLock(ivars->lock);
+    if (ivars->userClient != client || !ivars->table.connected() || ivars->table.epoch() != epoch) {
+        IOLockUnlock(ivars->lock);
+        return kIOReturnNotAttached;
+    }
+    ivars->serving = true;
+    ivars->lostAt = 0;
+    ivars->table.serve(epoch);
+    while (const TaskSlot * slot = ivars->table.takeUnnotified()) {
+        waiting[count++] = { slot->taskID, slot->seq };
+    }
+    IOLockUnlock(ivars->lock);
+    for (uint32_t i = 0; i < count; i++) {
+        notifyTask(ivars, client, waiting[i].taskID, waiting[i].seq);
+    }
+    if (count > 0) {
+        LOG("%u task(s) waited for this daemon", count);
+    }
+    return kIOReturnSuccess;
 }
 
 #pragma mark - Deadlines
@@ -504,6 +569,10 @@ static void checkDeadlines(iSCSIKitDext * dext, iSCSIKitDext_IVars * v)
     if (fencedBy != 0 && v->table.connected()) {
         recordEventLocked(v, kISCSIKitEvClientFenced, fencedBy, 0, 0, v->table.epoch());
         v->table.disconnect(v->table.epoch());
+        daemonLostLocked(v);
+        count = takeOrphansLocked(v, ended, count);
+    }
+    if (giveUpIfLostLocked(v, now)) {
         count = takeOrphansLocked(v, ended, count);
     }
     const bool again = v->ticker.wantsArm(v->table.active());
@@ -1144,24 +1213,16 @@ static void publishTask(iSCSIKitDext * dext, iSCSIKitDext_IVars * v, uint64_t ta
 {
     IOLockLock(v->lock);
     TaskSlot * ended = v->table.publish(seq);
-    iSCSIKitUserClient * client = ended ? nullptr : v->userClient;
+    // Without a daemon to tell, it waits for DaemonServe.
+    iSCSIKitUserClient * client =
+        !ended && v->serving && v->table.markNotified(seq) ? v->userClient : nullptr;
     if (client) {
         client->retain();
     }
     IOLockUnlock(v->lock);
 
-    if (!ended) {
-        bool notified = client && client->NotifyTaskPending(taskID, seq);
-        IOLockLock(v->lock);
-        if (notified) {
-            v->stats.notified++;
-        } else {
-            v->stats.notifyFailed++;
-            ended = v->table.fail(seq);
-        }
-        recordEventLocked(v, notified ? kISCSIKitEvNotifyOK : kISCSIKitEvNotifyNoCallback, seq,
-                          taskID, 0, 0);
-        IOLockUnlock(v->lock);
+    if (client) {
+        notifyTask(v, client, taskID, seq);
     }
     OSSafeReleaseNULL(client);
     if (ended) {
@@ -1195,6 +1256,7 @@ kern_return_t IMPL(iSCSIKitDext, UserProcessParallelTask)
         *response = kSCSIServiceResponse_SERVICE_DELIVERY_OR_TARGET_FAILURE;
         return kIOReturnSuccess;
     }
+    giveUpIfLostLocked(ivars, now);  // the timer fails those already waiting
     AdmitResult admitted = ivars->table.admit(parallelRequest.fTargetID, taskID, seq, now,
                                               now + (timeoutMs + kDeadlineGraceMs) * kNsPerMs,
                                               &slot);

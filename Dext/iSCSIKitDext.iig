@@ -21,6 +21,7 @@ public:
     // `epoch` is what DaemonConnect returned: calls from a client the dext has
     // cut off get kIOReturnNotAttached.
     virtual uint64_t DaemonConnect(iSCSIKitUserClient * client) LOCALONLY;  // 0: refused
+    virtual kern_return_t DaemonServe(iSCSIKitUserClient * client, uint64_t epoch) LOCALONLY;
     virtual void DaemonDisconnect(iSCSIKitUserClient * client, uint64_t epoch) LOCALONLY;
     virtual kern_return_t DaemonRetire() LOCALONLY;
     virtual kern_return_t DaemonClaimTarget(uint64_t targetID, uint64_t identity) LOCALONLY;

@@ -12,6 +12,9 @@
 //    (the payload is being copied outside the lock) cannot be ended by others:
 //    the reason is latched, and the call that leaves that state gets the task
 //    back already in `completing`.
+//  - A task belongs to nobody until it is dequeued. When the daemon goes, those
+//    it never got wait for the next one, until giveUp() or their deadline.
+//    Those it had are ended: it may have sent them.
 //  - A daemon response counts only if client epoch, target, task ID and seq all
 //    match: the kernel reuses task IDs.
 //
@@ -28,7 +31,9 @@ namespace iscsikit {
 
 enum class TaskState : uint8_t { free_, admitting, pending, dequeuing, inFlight, completing };
 
-enum class EndReason : uint8_t { none, response, deadline, disconnect, abort, failed };
+// `lost`: its daemon is gone, but tasks are still accepted, so the kernel should
+// try it again. `disconnect`: there is nobody left to try it with.
+enum class EndReason : uint8_t { none, response, deadline, disconnect, abort, failed, lost };
 
 enum class AdmitResult : uint8_t { admitted, noClient, noSlot };
 
@@ -48,6 +53,7 @@ public:
         uint64_t deadline = kNoDeadline;
         bool delivered = false;  // the daemon holds the descriptor
         bool lateReported = false;
+        bool notified = false;   // the present daemon has been told about it
         Payload payload = {};
     };
 
@@ -60,15 +66,49 @@ public:
             return 0;
         }
         connected_ = true;
+        accepting_ = true;
         return ++epoch_;
     }
 
-    // Stops admission. Then call takeOrphan() until it returns nullptr.
+    // Tasks are still accepted, for the next client. Then call takeOrphan() until
+    // it returns nullptr.
     void disconnect(uint64_t epoch)
     {
         if (connected_ && epoch == epoch_) {
             connected_ = false;
+            for (auto & slot : slots_) {
+                slot.notified = false;
+            }
         }
+    }
+
+    // No client is expected any more: stops admission. Then takeOrphan().
+    void giveUp() { accepting_ = false; }
+    // The client is ready to take tasks, also when it had been given up on.
+    void serve(uint64_t epoch) { accepting_ = accepting_ || (connected_ && epoch == epoch_); }
+    bool accepting() const { return accepting_; }
+
+    // Next pending task the client has not been told about, now marked as told.
+    // Call until nullptr when it is ready to take them.
+    const Slot * takeUnnotified()
+    {
+        for (auto & slot : slots_) {
+            if (slot.state == TaskState::pending && !slot.notified) {
+                slot.notified = true;
+                return &slot;
+            }
+        }
+        return nullptr;
+    }
+
+    // The same for one task. False: it is not pending, or was already told.
+    bool markNotified(uint64_t seq)
+    {
+        Slot * slot = find(seq);
+        if (!slot || slot->state != TaskState::pending || slot->notified) {
+            return false;
+        }
+        return slot->notified = true;
     }
 
     bool connected() const { return connected_; }
@@ -79,10 +119,11 @@ public:
     Slot * takeOrphan()
     {
         for (auto & slot : slots_) {
-            if (connected_ && slot.epoch == epoch_) {
+            const bool owned = slot.state == TaskState::dequeuing || slot.state == TaskState::inFlight;
+            if (owned ? connected_ && slot.epoch == epoch_ : accepting_) {
                 continue;
             }
-            if (Slot * mine = end(slot, EndReason::disconnect)) {
+            if (Slot * mine = end(slot, accepting_ ? EndReason::lost : EndReason::disconnect)) {
                 return mine;
             }
         }
@@ -97,7 +138,7 @@ public:
                       uint64_t deadline, Slot ** out)
     {
         *out = nullptr;
-        if (!connected_) {
+        if (!accepting_) {
             return AdmitResult::noClient;
         }
         for (auto & slot : slots_) {
@@ -106,7 +147,6 @@ public:
             }
             slot = Slot{};
             slot.state = TaskState::admitting;
-            slot.epoch = epoch_;
             slot.targetID = targetID;
             slot.taskID = taskID;
             slot.seq = seq;
@@ -138,10 +178,11 @@ public:
     Slot * beginDequeue(uint64_t epoch, uint64_t taskID, uint64_t seq)
     {
         Slot * slot = find(seq);
-        if (!slot || slot->state != TaskState::pending || slot->epoch != epoch ||
+        if (!connected_ || epoch != epoch_ || !slot || slot->state != TaskState::pending ||
             slot->taskID != taskID) {
             return nullptr;
         }
+        slot->epoch = epoch;
         slot->state = TaskState::dequeuing;
         return slot;
     }
@@ -341,6 +382,7 @@ private:
     Slot slots_[N];
     uint64_t epoch_ = 0;
     bool connected_ = false;
+    bool accepting_ = false;
 };
 
 }  // namespace iscsikit

@@ -1,7 +1,7 @@
 # Plan: ciclo de vida de las tareas
 
 Aprobado el 2026-12-27. Hechos en código los commits 1 a 12; del 13 falta la documentación desfasada.
-Después se han hecho dos revisiones más; la última es la build 42 (protocolo 3), **sin desplegar ni probar con el driver**.
+Después se han hecho dos revisiones más; la última es la build 43 (protocolo 3).
 Pruebas: `scripts/run-tests.sh`.
 Los números 5.x remiten a `docs/STATUS-2026-12-27.md`.
 
@@ -53,6 +53,10 @@ El reset termina las órdenes de **todos** los iniciadores: la LUN no puede ser 
 El paso 5 depende de que el NAS cumpla lo que confirma. En el ASUSTOR está sin comprobar.
 
 No se retiene el error hasta el nuevo login: no añade nada al orden, y un NAS caído haría que el dext desconectara al daemon que sirve a todos los demás.
+
+## Muerte del daemon
+
+Las tareas que el daemon no llegó a recoger esperan al siguiente hasta 40 s, o hasta su plazo. Las que tenía fallan con un estado que el kernel reintenta, y el reintento espera igual. Pasados los 40 s el disco se da por perdido y todo falla en el acto.
 
 ## Plazos
 

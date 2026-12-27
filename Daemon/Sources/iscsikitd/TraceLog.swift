@@ -1,21 +1,29 @@
 import CISCSIKitShared
 import Foundation
 
-/// Append-only task trace in ~/Library/Logs/iSCSIKit, fsynced on every flush
+/// Append-only task trace in ~/Library/Logs/iSCSIKit. Without `full` only what
+/// went wrong is written: every step of every task is tens of MB per second at
+/// full speed. scripts/check-trace.py needs a full one. Fsynced on every flush
 /// so the evidence survives a watchdog panic and reboot. Lines are
 /// `t=<uptime ns> src=<dext|daemon> ev=<name> seq=<n> task=<id> ...`; seq is
 /// the dext's per-task sequence number (task IDs and slots are reused).
 /// Events may come from any thread; only `flush` touches the disk. Events past
 /// `capacity` between two flushes are dropped and counted, never waited for.
 final class TraceLog: @unchecked Sendable {
-    private static let capacity = 20_000
+    private static let capacity = 400_000
     private let lock = NSLock()
     private var dropped = 0
     private let handle: FileHandle?
     let path: String
     private var pending: [String] = []
+    private let full: Bool
+    private static let routine: Set<UInt32> = [
+        kISCSIKitEvReceived.rawValue, kISCSIKitEvSlotReserved.rawValue, kISCSIKitEvNotifyOK.rawValue,
+        kISCSIKitEvDequeueOK.rawValue, kISCSIKitEvResponse.rawValue, kISCSIKitEvCompleted.rawValue,
+    ]
 
-    init() {
+    init(full: Bool) {
+        self.full = full
         // Elsewhere when the boot disk itself is part of what is being tested.
         let dir = ProcessInfo.processInfo.environment["ISCSIKIT_TRACE_DIR"].map { URL(fileURLWithPath: $0) }
             ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/iSCSIKit")
@@ -33,6 +41,11 @@ final class TraceLog: @unchecked Sendable {
 
     static func now() -> UInt64 { clock_gettime_nsec_np(CLOCK_UPTIME_RAW) }
 
+    /// A step every task goes through.
+    func routine(_ event: String, seq: UInt64, task: UInt64, _ detail: @autoclosure () -> String = "") {
+        if full { daemon(event, seq: seq, task: task, detail()) }
+    }
+
     func daemon(_ event: String, seq: UInt64, task: UInt64, _ detail: String = "") {
         append("t=\(Self.now()) src=daemon ev=\(event) seq=\(seq) task=\(task)"
                        + (detail.isEmpty ? "" : " " + detail))
@@ -43,6 +56,7 @@ final class TraceLog: @unchecked Sendable {
     }
 
     func dext(_ e: ISCSIKitEvent) {
+        guard full || !Self.routine.contains(UInt32(e.type)) else { return }
         let name = Self.eventName(e.type)
         let code = String(UInt32(e.code), radix: 16)
         append("t=\(e.timeNs) src=dext ev=\(name) seq=\(e.seq) task=\(e.taskID) code=0x\(code) value=\(e.value) extra=\(e.extra)")
