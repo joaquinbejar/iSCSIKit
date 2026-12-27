@@ -7,7 +7,9 @@ completion missing from a killed daemon's log. Only identical dext records
 in different files are replayed history. A repeated event within one file
 is a duplicate, even if the timestamps match.
 
-Checks one receipt and one terminal event per sequence, including failures.
+Checks one receipt, at most one dequeue and response, and one terminal
+event per sequence. A target answer must match the dext's completion.
+An unmatched callback is an error unless the same task had expired.
 For traced READ and WRITE commands, also compare the CDB, requested length
 and successful completion. Use check-trace.py separately for the daemon
 steps in each uninterrupted run. Neither check proves storage durability.
@@ -18,9 +20,9 @@ import re
 import sys
 from trace_records import records
 
-EVENT = re.compile(r"t=(\d+) src=dext ev=(Received|Completed|TargetRefused) "
+EVENT = re.compile(r"t=(\d+) src=dext ev=(\w+) "
                    r"seq=(\d+) task=(\d+) code=(0x[0-9a-f]+) value=(\d+) extra=(\d+)")
-COMMAND = re.compile(r't=\d+ src=daemon ev=Command seq=(\d+) task=(\d+) '
+COMMAND = re.compile(r't=(\d+) src=daemon ev=Command seq=(\d+) task=(\d+) '
                      r'cdb="(READ|WRITE)\(\d+\) lba \d+ blocks (\d+)"')
 START = re.compile(r"t=(\d+) src=daemon ev=Note daemon started")
 END = re.compile(r"t=\d+ src=daemon ev=Note daemon stopped")
@@ -28,6 +30,9 @@ END = re.compile(r"t=\d+ src=daemon ev=Note daemon stopped")
 
 def check(paths, block_size):
     seen, terminal, commands = {}, {}, {}
+    dequeued, responses, expired, late = {}, {}, {}, set()
+    buckets = {"Received": seen, "Completed": terminal, "TargetRefused": terminal,
+               "DequeueOK": dequeued, "Response": responses, "DeadlineExpired": expired}
     errors = []
     previous_start, end = None, False
     for path in paths:
@@ -52,20 +57,29 @@ def check(paths, block_size):
                         errors.append(f"{path}:{line_no} lost events")
                 elif m := EVENT.fullmatch(line):
                     stamp, kind, seq, task, code, count, extra = m.groups()
+                    if kind in ("TimerFailed", "TargetStuck") or kind.startswith("Unknown"):
+                        errors.append(f"{path}:{line_no} dext alarm {kind}")
+                    if kind in ("DequeueNotFound", "ResponseNotFound"):
+                        key = (kind, int(count), int(task), int(stamp))
+                        if int(seq) or key in local:
+                            errors.append(f"{path}:{line_no} invalid or repeated {kind}")
+                        local.add(key)
+                        late.add(key)
+                    if kind not in buckets:
+                        continue
                     seq = int(seq)
-                    bucket = seen if kind == "Received" else terminal
+                    bucket = buckets[kind]
                     event = (kind, int(stamp), int(task), int(code, 16), int(count), int(extra))
                     if seq in bucket and (bucket[seq] != event or (kind, seq) in local):
                         errors.append(f"seq {seq} duplicate or conflicting {kind}")
                     local.add((kind, seq))
                     bucket[seq] = event
                 elif m := COMMAND.fullmatch(line):
-                    seq, task, op, blocks = m.groups()
+                    stamp, seq, task, op, blocks = m.groups()
                     if int(seq) in commands:
                         errors.append(f"seq {seq} duplicate command")
-                    commands[int(seq)] = (int(task), op, int(blocks) * block_size)
-                elif " src=dext ev=" in line and line.split(" src=dext ev=", 1)[1].partition(" ")[0] in (
-                        "Received", "Completed", "TargetRefused", "TimerFailed", "TargetStuck"):
+                    commands[int(seq)] = (int(stamp), int(task), op, int(blocks) * block_size)
+                elif " src=dext ev=" in line or " src=daemon ev=STUCK " in line:
                     errors.append(f"{path}:{line_no} invalid dext event or alarm")
                 elif ' src=daemon ev=Command ' in line and ('cdb="READ(' in line or 'cdb="WRITE(' in line):
                     errors.append(f"{path}:{line_no} malformed read or write command")
@@ -82,8 +96,12 @@ def check(paths, block_size):
         for a, b in zip(numbers, numbers[1:]):
             if b != a + 1:
                 errors.append(f"sequence gap after {a}")
-    for seq in (terminal.keys() | commands.keys()) - seen.keys():
+    for seq in (terminal.keys() | commands.keys() | dequeued.keys() | responses.keys() | expired.keys()) - seen.keys():
         errors.append(f"seq {seq} missing receipt")
+    for kind, seq, task, stamp in late:
+        expiry = expired.get(seq)
+        if not expiry or expiry[2] != task or expiry[1] > stamp:
+            errors.append(f"seq {seq} unexplained {kind}")
     totals, sizes = Counter(), {"READ": Counter(), "WRITE": Counter()}
     for seq, (_, issued, task, direction, requested, _) in seen.items():
         if seq not in terminal:
@@ -93,8 +111,24 @@ def check(paths, block_size):
         totals[kind] += 1
         if task != owner or finished < issued:
             errors.append(f"seq {seq} wrong task or completion time")
+        previous = issued
+        for bucket in (dequeued, expired, responses):
+            if seq in bucket:
+                event, stamp, event_task, _, _, _ = bucket[seq]
+                if event_task != task or not previous <= stamp <= finished or kind == "TargetRefused":
+                    errors.append(f"seq {seq} wrong task or time for {event}")
+                previous = stamp
+        if seq in responses and (seq not in dequeued or seq in expired):
+            errors.append(f"seq {seq} invalid response after expiry or without dequeue")
+        if kind == "Completed" and response == 2:
+            if seq not in responses or responses[seq][3:] != (status, transferred, 0):
+                errors.append(f"seq {seq} no matching target answer")
+            if transferred > requested:
+                errors.append(f"seq {seq} transferred more bytes than requested")
         if seq in commands:
-            command_task, op, length = commands[seq]
+            stamp, command_task, op, length = commands[seq]
+            if seq not in dequeued or not dequeued[seq][1] <= stamp <= responses.get(seq, terminal[seq])[1]:
+                errors.append(f"seq {seq} command outside dequeue and response")
             if (task != command_task or requested != length or kind != "Completed"
                     or direction != (1 if op == "WRITE" else 2)):
                 errors.append(f"seq {seq} command mismatch")
@@ -106,6 +140,8 @@ def check(paths, block_size):
                 totals["failed_io"] += 1
     print(f"received {len(seen)}, completed {totals['Completed']}, refused {totals['TargetRefused']}, "
           f"failed READ/WRITE {totals['failed_io']}, errors {len(errors)}")
+    print(f"dequeued {len(dequeued)}, answered {len(responses)}, expired {len(expired)}, "
+          f"late callbacks {len(late)}")
     for op, counts in sizes.items():
         print(f"{op} successful {sum(counts.values())}, max bytes {max(counts, default=0)}, "
               f"1 MiB {counts[1 << 20]}")
