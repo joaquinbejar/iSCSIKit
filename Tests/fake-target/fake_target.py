@@ -98,7 +98,14 @@ class Connection:
         if op in (0x28, 0x2A):
             lba, blocks = struct.unpack(">I", cdb[2:6])[0], struct.unpack(">H", cdb[7:9])[0]
         out = b""
-        if op == 0x12:
+        if op == 0x12 and cdb[1] & 1:
+            pages = {0x00: b"\x00\x80\x83", 0x80: b"FAKE0001",
+                     0x83: b"\x01\x03\x00\x08" + bytes.fromhex("5000000000000001")}
+            if cdb[2] not in pages:
+                sense = bytes([0x70, 0, 5, 0, 0, 0, 0, 10, 0, 0, 0, 0, 0x24, 0]).ljust(18, b"\0")
+                return self.send(0x21, 0x80, itt, 2, struct.pack(">H", 18) + sense)
+            out = bytes([0, cdb[2]]) + struct.pack(">H", len(pages[cdb[2]])) + pages[cdb[2]]
+        elif op == 0x12:
             out = bytes([0, 0, 5, 2, 31, 0, 0, 2]) + b"FAKE    TARGET          1.0 "
         elif op == 0x9E:
             out = struct.pack(">QI", BLOCKS - 1, BLOCK).ljust(32, b"\0")
@@ -107,7 +114,12 @@ class Connection:
         elif op == 0xA0:
             out = struct.pack(">IIQ", 8, 0, 0)
         elif op in (0x35, 0x91):
-            pass
+            say("sync")
+        elif op in (0x1A, 0x5A) and cdb[2] & 0x3F in (0x08, 0x3F):
+            # Caching page with the write cache on, so that the host sends flushes.
+            page = bytes([0x08, 0x12, 0x04]).ljust(20, b"\0")
+            out = (bytes([3 + len(page), 0, 0x10, 0]) if op == 0x1A
+                   else struct.pack(">H6x", 6 + len(page))) + page
         elif op in (0x88, 0x8A, 0x28, 0x2A):
             reading = op in (0x88, 0x28)
             say(f"{'read' if reading else 'write'} {lba}")
