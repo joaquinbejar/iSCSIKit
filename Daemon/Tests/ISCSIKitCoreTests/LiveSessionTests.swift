@@ -87,17 +87,19 @@ final class LiveSessionTests: XCTestCase, @unchecked Sendable {
     }
 
     @discardableResult
-    private func submit(lba: UInt64, write: UInt8? = nil, blocks: UInt32 = 32, timeout: UInt64 = 30_000) -> UInt64 {
+    private func submit(lba: UInt64, write: UInt8? = nil, blocks: UInt32 = 32, timeout: UInt64 = 30_000,
+                        payload: Data? = nil) -> UInt64 {
         seq += 1
-        var cdb = Data([write == nil ? 0x88 : 0x8A, 0])
+        let reading = write == nil && payload == nil
+        var cdb = Data([reading ? 0x88 : 0x8A, 0])
         withUnsafeBytes(of: lba.bigEndian) { cdb.append(contentsOf: $0) }
         withUnsafeBytes(of: blocks.bigEndian) { cdb.append(contentsOf: $0) }
         cdb.append(contentsOf: [0, 0])
         let length = blocks * 512
         let command = SCSICommand(
             seq: seq, taskID: seq, targetID: 0, clientEpoch: 1, cdb: cdb,
-            direction: write == nil ? .read : .write, transferLength: length,
-            payload: write.map { Data(repeating: $0, count: Int(length)) } ?? Data(),
+            direction: reading ? .read : .write, transferLength: length,
+            payload: payload ?? write.map { Data(repeating: $0, count: Int(length)) } ?? Data(),
             deadline: clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1_000_000 + timeout)
         queue.async { self.worker.submit(command) }
         return seq
@@ -116,6 +118,31 @@ final class LiveSessionTests: XCTestCase, @unchecked Sendable {
 
     private func assertFailed(_ seq: UInt64, line: UInt = #line) {
         guard case .transportFailure? = outcome(seq) else { return XCTFail("not failed once", line: line) }
+    }
+
+    func testInterleavedMultiBurstTransfers() {
+        // Different data in every block catches a truncated or repeated burst.
+        let patterns = [0, 2048].map { start in
+            var data = Data()
+            for block in start..<(start + 2048) {
+                data.append(Data(repeating: UInt8(block % 251), count: 512))
+            }
+            return data
+        }
+        let writes = patterns.indices.map { submit(lba: UInt64($0 * 2048), blocks: 2048, payload: patterns[$0]) }
+        for s in writes {
+            guard case .answered(let r)? = outcome(s) else { return XCTFail("write \(s)") }
+            XCTAssertEqual(r.status, 0)
+            XCTAssertEqual(r.residual, 0)
+        }
+        let reads = patterns.indices.map { submit(lba: UInt64($0 * 2048), blocks: 2048) }
+        for (index, s) in reads.enumerated() {
+            guard case .answered(let r)? = outcome(s) else { return XCTFail("read \(s)") }
+            XCTAssertEqual(r.status, 0)
+            XCTAssertEqual(r.residual, 0)
+            XCTAssertEqual(r.dataIn, patterns[index])
+        }
+        XCTAssertEqual(events("login").count, 1)
     }
 
     func testParallelWritesAndReads() {

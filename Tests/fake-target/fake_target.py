@@ -36,11 +36,12 @@ def execute_late(lba, data):
     before = resets
 
     def run():
-        if resets == before:
-            disk[lba * BLOCK:lba * BLOCK + len(data)] = data
-            say(f"executed {lba}")
-        else:
-            say(f"aborted {lba}")
+        with lock:
+            if resets == before:
+                disk[lba * BLOCK:lba * BLOCK + len(data)] = data
+                print(f"executed {lba}", flush=True)
+            else:
+                print(f"aborted {lba}", flush=True)
     threading.Timer(3, run).start()
 
 
@@ -49,12 +50,14 @@ def say(text):
         print(text, flush=True)
 
 
-def fault_for(lba):
+def fault_for(lba, reading):
     with lock:
         if args.control:
             try:
                 with open(args.control) as f:
                     fault = f.read().strip()
+                if fault == "slow" and reading:
+                    return None
                 os.remove(args.control)
             except FileNotFoundError:
                 return None
@@ -79,6 +82,10 @@ class Connection:
     def __init__(self, s):
         self.s, self.stat, self.cmd, self.silent = s, 1, 0, False
         self.attention = resets  # resets already reported to this session
+        self.pending = {}  # ITT -> write, at most one outstanding R2T per task
+        self.recv_limit = 8192
+        self.send_limit = 8192
+        self.burst = 262144
 
     def send(self, opcode, flags, itt, status=0, data=b"", ttt=0, tail=b"", isid=b"\0" * 8, count=True,
              response=0):
@@ -97,8 +104,18 @@ class Connection:
                 answer.append(key + "=None")
             elif key in ("InitialR2T", "ImmediateData", "DataPDUInOrder", "DataSequenceInOrder"):
                 answer.append(key + "=Yes")
-            elif key in ("MaxBurstLength", "FirstBurstLength", "MaxRecvDataSegmentLength",
-                         "DefaultTime2Wait", "DefaultTime2Retain", "MaxOutstandingR2T",
+            elif key == "MaxRecvDataSegmentLength":
+                # Each side declares its own limit. Exercise multiple PDUs on
+                # both paths even if the initiator can receive a whole MiB.
+                self.send_limit = min(int(value), 65536)
+                self.recv_limit = 65536
+                answer.append(f"{key}={self.recv_limit}")
+            elif key == "MaxBurstLength":
+                self.burst = min(int(value), 262144)
+                answer.append(f"{key}={self.burst}")
+            elif key == "FirstBurstLength":
+                answer.append(f"{key}={min(int(value), 65536)}")
+            elif key in ("DefaultTime2Wait", "DefaultTime2Retain", "MaxOutstandingR2T",
                          "MaxConnections", "ErrorRecoveryLevel"):
                 answer.append(f"{key}={value}")
         full = h[1] & 0x83 == 0x83
@@ -107,6 +124,55 @@ class Connection:
         self.send(0x23, h[1] & 0x8F, struct.unpack(">I", h[16:20])[0],
                   data="".join(a + "\0" for a in answer).encode(),
                   isid=h[8:14] + (b"\0\1" if full else b"\0\0"))
+
+    def request_data(self, itt):
+        w = self.pending[itt]
+        offset = len(w["data"])
+        count = min(w["length"] - offset, self.burst)
+        w.update(end=offset + count, datasn=0)
+        self.send(0x31, 0x80, itt, ttt=itt, count=False,
+                  tail=struct.pack(">III", w["r2tsn"], offset, count))
+        w["r2tsn"] += 1
+
+    def data_out(self, h, data):
+        itt, ttt = struct.unpack(">II", h[16:24])
+        datasn, offset = struct.unpack(">II", h[36:44])
+        w = self.pending.get(itt)
+        if (w is None or ttt != itt or datasn != w["datasn"] or offset != len(w["data"])
+                or not 0 < len(data) <= self.recv_limit or offset + len(data) > w["end"]
+                or bool(h[1] & 0x80) != (offset + len(data) == w["end"])):
+            raise ConnectionError("invalid Data-Out")
+        w["data"].extend(data)
+        w["datasn"] += 1
+        if len(w["data"]) == w["length"]:
+            del self.pending[itt]
+            self.finish_write(itt, w["lba"], w["data"], w["fault"])
+        elif len(w["data"]) == w["end"]:
+            self.request_data(itt)
+
+    def finish_write(self, itt, lba, data, fault):
+        if fault == "slow":
+            return execute_late(lba, data)
+        with lock:
+            if self.attention != resets:
+                raise ConnectionError("write from before a reset")
+            disk[lba * BLOCK:lba * BLOCK + len(data)] = data
+        if fault == "late":
+            raise ConnectionError
+        self.send(0x21, 0x80, itt)
+
+    def data_in(self, itt, out, length):
+        offset = datasn = 0
+        while offset < len(out):
+            end = min(offset + self.send_limit, (offset // self.burst + 1) * self.burst, len(out))
+            last = end == len(out)
+            missing = length - end if last else 0
+            flags = 0x80 if last or end % self.burst == 0 else 0
+            flags |= int(last) | (2 if missing else 0)
+            self.send(0x25, flags, itt, 0, out[offset:end], 0xFFFFFFFF,
+                      struct.pack(">III", datasn, offset, missing), count=last)
+            offset = end
+            datasn += 1
 
     def command(self, h, data):
         itt, length = struct.unpack(">II", h[16:24])
@@ -145,7 +211,9 @@ class Connection:
         elif op in (0x88, 0x8A, 0x28, 0x2A):
             reading = op in (0x88, 0x28)
             say(f"{'read' if reading else 'write'} {lba}")
-            fault = fault_for(lba)
+            if blocks * BLOCK != length or lba + blocks > BLOCKS:
+                raise ConnectionError("block range or transfer length mismatch")
+            fault = fault_for(lba, reading)
             if fault == "drop":
                 raise ConnectionError
             if fault == "hang":
@@ -153,22 +221,23 @@ class Connection:
             if fault == "silent":
                 self.silent = True
                 return
-            if fault == "slow":
-                return execute_late(lba, data)
             if reading:
                 out = bytes(disk[lba * BLOCK:(lba + blocks) * BLOCK])
             else:
-                disk[lba * BLOCK:lba * BLOCK + len(data)] = data
+                if len(data) > min(length, self.recv_limit) or itt in self.pending:
+                    raise ConnectionError("invalid immediate data")
+                if len(data) < length:
+                    self.pending[itt] = dict(lba=lba, length=length, data=bytearray(data),
+                                             fault=fault, r2tsn=0)
+                    return self.request_data(itt)
+                return self.finish_write(itt, lba, data, fault)
             if fault == "late":
                 raise ConnectionError
         elif op != 0:
             sense = bytes([0x70, 0, 5, 0, 0, 0, 0, 10, 0, 0, 0, 0, 0x20, 0]).ljust(18, b"\0")
             return self.send(0x21, 0x80, itt, 2, struct.pack(">H", 18) + sense)
-        if out:
-            out = out[:length]
-            missing = length - len(out)
-            self.send(0x25, 0x81 | (2 if missing else 0), itt, 0, out, 0xFFFFFFFF,
-                      struct.pack(">III", 0, 0, missing))
+        if out and length:
+            self.data_in(itt, out[:length], length)
         else:
             self.send(0x21, 0x80, itt)
 
@@ -178,7 +247,9 @@ class Connection:
             self.cmd = struct.unpack(">I", h[24:28])[0] + 1
         supported = h[1] & 0x7F == 5 and not args.refuse_reset
         if supported:
-            resets += 1
+            with lock:
+                resets += 1
+            self.pending.clear()
             say("reset")
         self.send(0x22, 0x80, struct.unpack(">I", h[16:20])[0], response=0 if supported else 5)
 
@@ -195,6 +266,8 @@ class Connection:
                     self.login(h, data)
                 elif op == 0x01:
                     self.command(h, data)
+                elif op == 0x05:
+                    self.data_out(h, data)
                 elif op == 0x02:
                     self.task_management(h)
                 elif op == 0x00:
