@@ -113,10 +113,14 @@ final class SessionPump: @unchecked Sendable {
         every(250, on: traceFileQueue) { [weak self] in self?.trace.flush() }
         every(5000, on: statsQueue) { [weak self] in self?.reportStats() }
 
-        installSignalHandlers()
-        registerForPowerNotifications()
-        for targetID in sessions.keys.sorted() {
-            try dext.registerTarget(targetID)
+        // A signal during registration must not let shutdown snapshot a
+        // partial set of devices, then race the remaining registrations.
+        try stopQueue.sync {
+            installSignalHandlers()
+            registerForPowerNotifications()
+            for targetID in sessions.keys.sorted() {
+                try dext.registerTarget(targetID)
+            }
         }
         say("\(sessions.count) target(s) registered: LUNs should appear as disks")
         dispatchMain()
@@ -137,6 +141,10 @@ final class SessionPump: @unchecked Sendable {
         for targetID in 0..<UInt64(ISCSIKIT_MAX_TARGETS) {
             let identity = sessions[targetID]?.identity ?? 0
             if try dext.claimTarget(targetID, identity: identity) { continue }
+            let previous = try MountedDisk.snapshot(targets: [targetID])
+            guard !previous.contains(where: { $0.mountPoint != nil || $0.openLeaf }) else {
+                throw ISCSIError.libiscsi("target \(targetID) still has media in use by an earlier configuration")
+            }
             say("target \(targetID): removing the disk of an earlier configuration")
             try dext.unregisterTarget(targetID)
             guard waitUntil(seconds: 15, { try self.dext.claimTarget(targetID, identity: identity) }) else {
@@ -146,11 +154,13 @@ final class SessionPump: @unchecked Sendable {
     }
 
     private func waitUntil(seconds: Double, _ condition: () throws -> Bool) -> Bool {
-        let end = Date().addingTimeInterval(seconds)
-        while Date() < end {
+        let end = ProcessInfo.processInfo.systemUptime + seconds
+        repeat {
             if (try? condition()) == true { return true }
-            usleep(100_000)
-        }
+            let left = end - ProcessInfo.processInfo.systemUptime
+            if left <= 0 { break }
+            usleep(UInt32(min(0.1, left) * 1_000_000))
+        } while ProcessInfo.processInfo.systemUptime < end
         return false
     }
 
@@ -407,24 +417,15 @@ final class SessionPump: @unchecked Sendable {
         }
     }
 
-    /// Unmounts and then removes the disks. Removing a target cuts its I/O at
-    /// once, so a volume still mounted would lose what it had not written: if
-    /// one is in use, everything stays as it was and the next signal tries again.
+    /// Removing a target cuts off its I/O. If a volume cannot be unmounted,
+    /// keep serving all targets, try to restore the previous mounts and let
+    /// the next signal retry the shutdown.
     private func shutDown() {
         guard !stopping else { return }
         stopping = true
         say("shutting down")
-        var unmounted: [String] = []
-        for targetID in sessions.keys.sorted() {
-            guard let disk = MountedDisk.name(targetID: targetID) else { continue }
-            guard let reason = MountedDisk.unmount(disk) else {
-                unmounted.append(disk)
-                continue
-            }
-            logError("not stopping: \(disk) could not be unmounted: \(reason)")
-            for disk in unmounted + [disk] {
-                if let reason = MountedDisk.mount(disk) { logError("\(disk) stays unmounted: \(reason)") }
-            }
+        if let reason = MountedDisk.prepare(targets: Set(sessions.keys)) {
+            logError("not stopping: \(reason)")
             stopping = false
             return
         }
@@ -432,10 +433,10 @@ final class SessionPump: @unchecked Sendable {
             do { try dext.unregisterTarget(targetID) } catch { logError("target \(targetID): \(error)") }
         }
         // Longer than the driver itself waits for a target's tasks (30 s).
-        let end = Date().addingTimeInterval(35)
+        let end = ProcessInfo.processInfo.systemUptime + 35
         var code: Int32 = 0
         for targetID in sessions.keys.sorted()
-        where !waitUntil(seconds: max(0.2, end.timeIntervalSinceNow),
+        where !waitUntil(seconds: max(0, end - ProcessInfo.processInfo.systemUptime),
                          { try self.dext.claimTarget(targetID, identity: 0) }) {
             logError("target \(targetID) was not removed: its disk needs this daemon, or a restart of the Mac")
             code = kExitRestart
