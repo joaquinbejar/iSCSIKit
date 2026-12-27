@@ -95,8 +95,10 @@ def check(lines):
         if m := NOTE.match(line):
             text = m[2]
             if text == "daemon started":
-                # Whatever was lost until here is history of earlier daemons.
-                start, lost, damaged, alarms, aborts = int(m[1]), 0, 0, 0, 0
+                # The initial ring dump includes callbacks from earlier daemons.
+                # Events with seq=0 cannot be filtered by first_seen below.
+                start = int(m[1])
+                lost = stuck = not_found = damaged = alarms = aborts = 0
             elif text == "daemon stopped":
                 ended = complete_line
             elif n := LOST.search(text):

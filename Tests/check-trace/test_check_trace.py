@@ -96,6 +96,15 @@ class CheckTrace(unittest.TestCase):
         self.assertEqual(code, 0, out)
         self.assertIn("from earlier daemons 1", out)
 
+    def test_expired_callbacks_in_the_ring_belong_to_their_own_run(self):
+        stale = "t=999 src=dext ev=DequeueNotFound seq=0 task=7 code=0xe00002f0 value=1 extra=0"
+        for lines in ([stale, START, *task(2)], [START, stale, *task(2)]):
+            code, out = self.run_on(lines)
+            self.assertEqual(code, 0, out)
+            self.assertIn("not-found 0", out)
+        current = stale.replace("t=999 ", "t=1001 ")
+        self.assert_bad([stale, START, current, *task(2)], "not-found 1", "--allow-failures")
+
     def test_loss_before_the_first_event_of_this_run_counts(self):
         note = "t=1001 src=daemon ev=Note dext ring overwrote 9 events (total lost 9)"
         self.assert_bad([START, note, *task(1)], "lost 9", "--allow-failures")
