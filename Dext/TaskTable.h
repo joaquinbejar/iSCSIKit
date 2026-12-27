@@ -224,6 +224,35 @@ public:
         return nullptr;
     }
 
+    // MARK: Removing a target
+
+    // Next task of a target about to be destroyed. Call until nullptr, then
+    // again until holds() is false: busy ones are latched and end by themselves.
+    // The kernel must still know the target when they are completed.
+    Slot * takeForTarget(uint64_t targetID)
+    {
+        for (auto & slot : slots_) {
+            if (slot.targetID != targetID) {
+                continue;
+            }
+            if (Slot * mine = end(slot, EndReason::disconnect)) {
+                return mine;
+            }
+        }
+        return nullptr;
+    }
+
+    // True until every task of the target has been completed and finished.
+    bool holds(uint64_t targetID) const
+    {
+        for (const auto & slot : slots_) {
+            if (slot.state != TaskState::free_ && slot.targetID == targetID) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     // MARK: Completion
 
     // The completion call to the kernel has returned; the slot can be reused.

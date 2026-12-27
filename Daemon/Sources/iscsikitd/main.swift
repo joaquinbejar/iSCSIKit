@@ -21,6 +21,7 @@ import ISCSIKitCore
 // LIBISCSI_CHAP_PASSWORD environment variables).
 
 func fail(_ message: String) -> Never {
+    _ = Output.flush(seconds: 2)
     FileHandle.standardError.write(Data((message + "\n").utf8))
     exit(1)
 }
@@ -232,7 +233,7 @@ do {
             }
         }
     case "retire-driver":
-        try DextClient(queue: .main).retire()
+        try DextClient(queue: .main, anyVersion: true).retire()
     case "serve":
         let entries: [DaemonConfig.TargetEntry]
         var allowWrites = false

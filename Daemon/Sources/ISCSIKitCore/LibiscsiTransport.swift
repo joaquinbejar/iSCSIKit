@@ -3,7 +3,7 @@ import CryptoKit
 import Foundation
 
 extension Initiator.TargetURL {
-    /// Names the LUN independently of portal and credentials. Never 0.
+    /// Names the LUN's address, independently of portal and credentials. Never 0.
     public var identity: UInt64 {
         let digest = SHA256.hash(data: Data("\(target)\n\(lun)".utf8))
         return digest.prefix(8).reduce(0) { $0 << 8 | UInt64($1) } | 1
@@ -60,7 +60,8 @@ public final class LibiscsiTransport: SCSITransport {
     public func send(_ command: SCSICommand,
                      completion: @escaping (Result<Initiator.RawResult, Error>) -> Void) throws {
         guard let initiator else { throw ISCSIError.libiscsi("not connected") }
-        // The virtual HBA only has LUN 0; the remote LUN comes from the URL.
+        // The virtual HBA only has LUN 0 (`VirtualLUN` answers for the others);
+        // the remote LUN comes from the URL.
         try initiator.executeAsync(
             lun: url.lun, cdb: command.cdb, direction: command.direction,
             transferLength: command.transferLength,

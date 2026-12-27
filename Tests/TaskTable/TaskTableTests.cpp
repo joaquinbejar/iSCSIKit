@@ -471,6 +471,37 @@ static size_t explore(bool sameID)
     return seen.size();
 }
 
+static void removingATarget()
+{
+    TaskTable<int, 8> t;
+    TaskTable<int, 8>::Slot * s = nullptr;
+    const uint64_t epoch = t.connect();
+    // seq 1 pending, 2 in flight, 3 admitting, 4 dequeuing; 5 is another target's
+    for (uint64_t seq = 1; seq <= 5; seq++) {
+        CHECK(t.admit(seq == 5 ? 1 : 0, seq, seq, 0, 100, &s) == AdmitResult::admitted);
+        if (seq != 3) CHECK(!t.publish(seq));
+    }
+    CHECK(t.beginDequeue(epoch, 2, 2) && !t.endDequeue(2, true));
+    CHECK(t.beginDequeue(epoch, 4, 4));
+
+    int taken = 0;
+    while (auto * mine = t.takeForTarget(0)) {
+        CHECK(mine->seq == 1 || mine->seq == 2);
+        CHECK(mine->reason == EndReason::disconnect);
+        CHECK(t.holds(0));  // completing still counts
+        t.finish(mine);
+        taken++;
+    }
+    CHECK(taken == 2 && t.holds(0));
+    auto * admitted = t.publish(3);
+    CHECK(admitted && admitted->reason == EndReason::disconnect);
+    t.finish(admitted);
+    auto * dequeued = t.endDequeue(4, true);
+    CHECK(dequeued);
+    t.finish(dequeued);
+    CHECK(!t.holds(0) && t.holds(1));
+}
+
 int main()
 {
     normalAndDuplicateResponse();
@@ -487,7 +518,8 @@ int main()
     failedDequeue();
     foreignDequeue();
     fullTable();
+    removingATarget();
     size_t distinct = explore(false), reused = explore(true);
-    std::printf("TaskTable: 14 cases, %zu + %zu states explored, all invariants hold\n",
+    std::printf("TaskTable: 15 cases, %zu + %zu states explored, all invariants hold\n",
                 distinct, reused);
 }

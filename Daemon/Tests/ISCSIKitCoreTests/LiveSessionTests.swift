@@ -44,6 +44,20 @@ final class LiveSessionTests: XCTestCase, @unchecked Sendable {
         timer.resume()
     }
 
+    func testIdentityFollowsTheLUNAndNotJustItsAddress() throws {
+        let url = Initiator.TargetURL(portal: "127.0.0.1:\(events("port")[0])", target: "iqn.test:t",
+                                      lun: 0, chap: nil, targetChap: nil)
+        let initiator = try Initiator()
+        try initiator.connect(to: url)
+        let capacity = try initiator.readCapacity(lun: 0)
+        let identity = try initiator.identity(of: url, capacity: capacity)
+        XCTAssertNotEqual(identity, 0)
+        XCTAssertEqual(identity, try initiator.identity(of: url, capacity: capacity))
+        let grown = TargetCapacity(blocks: capacity.blocks + 1, blockSize: capacity.blockSize)
+        XCTAssertNotEqual(identity, try initiator.identity(of: url, capacity: grown))
+        initiator.disconnect()
+    }
+
     override func tearDown() {
         timer?.cancel()
         queue.sync { worker?.stop() }
@@ -123,7 +137,7 @@ final class LiveSessionTests: XCTestCase, @unchecked Sendable {
 
     func testUnansweredCommand() {
         let start = Date()
-        assertFailed(submit(lba: 1001, timeout: 1000))
+        guard case .timedOut? = outcome(submit(lba: 1001, timeout: 1000)) else { return XCTFail("not timed out") }
         XCTAssertLessThan(Date().timeIntervalSince(start), 5)
         assertData(submit(lba: 1001), 0)
     }

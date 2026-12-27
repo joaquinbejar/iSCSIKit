@@ -225,6 +225,8 @@ public final class SessionWorker: @unchecked Sendable {
         guard !stopped else { return }
         recoveries += 1
         drop(reason)
+        // Logging in may block for a while; what is due does not wait for it.
+        expire()
         do {
             try connect()
         } catch {

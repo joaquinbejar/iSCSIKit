@@ -89,6 +89,7 @@ struct iSCSIKitDext_IVars {
     struct {
         uint64_t identity;  // 0: free
         bool published;
+        bool draining;  // being destroyed: takes no more tasks
     } targets[ISCSIKIT_MAX_TARGETS];
     // Event trace (see ISCSIKitEventType). Ring of ISCSIKIT_EVENT_RING
     // entries; ringNext counts every event ever written, so the reader can
@@ -215,12 +216,15 @@ static void refuseAsync(iSCSIKitDext * dext, iSCSIKitDext_IVars * v,
     SCSIUserParallelResponse response = makeFailure(task, kSCSITaskStatus_DeviceNotPresent);
     dext->retain();
     completion->retain();
-    v->completionQueue->DispatchAsync(^{
-        dext->ParallelTaskCompletion(completion, response);
-        recordEvent(v, kISCSIKitEvCompleted, seq, response.fControllerTaskIdentifier,
-                    response.fCompletionStatus, 0, response.fServiceResponse);
-        completion->release();
-        dext->release();
+    // Through the default queue first, so UserProcessParallelTask has returned.
+    v->defaultQueue->DispatchAsync(^{
+        v->completionQueue->DispatchAsync(^{
+            dext->ParallelTaskCompletion(completion, response);
+            recordEvent(v, kISCSIKitEvCompleted, seq, response.fControllerTaskIdentifier,
+                        response.fCompletionStatus, 0, response.fServiceResponse);
+            completion->release();
+            dext->release();
+        });
     });
 }
 
@@ -502,6 +506,7 @@ kern_return_t iSCSIKitDext::DaemonRegisterTarget(uint64_t targetID)
     bool publish = claimed && !ivars->targets[targetID].published;
     if (publish) {
         ivars->targets[targetID].published = true;
+        ivars->targets[targetID].draining = false;
     }
     IOLockUnlock(ivars->lock);
     if (!publish) {
@@ -526,6 +531,38 @@ kern_return_t iSCSIKitDext::DaemonRegisterTarget(uint64_t targetID)
     return kIOReturnSuccess;
 }
 
+// Completes everything the target still has. UserDestroyTargetForID takes the
+// target off the kernel's list without ending its tasks, and a completion that
+// comes later is not matched to anything: its caller would wait forever.
+// Runs on targetOpsQueue, with `draining` set.
+static void drainTarget(iSCSIKitDext * dext, iSCSIKitDext_IVars * v, uint64_t targetID)
+{
+    // Whatever was admitted or refused before `draining` has left the default
+    // queue, and the refusals have left the completion queue.
+    // Twice: a task on its way in when the first one is queued may still leave a
+    // block behind it.
+    v->defaultQueue->DispatchSync(^{});
+    v->defaultQueue->DispatchSync(^{});
+    v->completionQueue->DispatchSync(^{});
+    for (uint32_t waited = 0;; waited++) {
+        IOLockLock(v->lock);
+        TaskSlot * slot = v->table.takeForTarget(targetID);
+        bool holds = v->table.holds(targetID);
+        IOLockUnlock(v->lock);
+        if (slot) {
+            failSlotAsync(dext, v, slot);
+            continue;
+        }
+        if (!holds) {
+            return;
+        }
+        if (waited % 1000 == 999) {
+            LOG("target %llu: still completing tasks", targetID);
+        }
+        IOSleep(5);
+    }
+}
+
 kern_return_t iSCSIKitDext::DaemonUnregisterTarget(uint64_t targetID)
 {
     if (targetID >= ISCSIKIT_MAX_TARGETS) {
@@ -535,13 +572,16 @@ kern_return_t iSCSIKitDext::DaemonUnregisterTarget(uint64_t targetID)
     ivars->targetOpsQueue->DispatchAsync(^{
         IOLockLock(ivars->lock);
         bool published = ivars->targets[targetID].published;
+        ivars->targets[targetID].draining = published;
         IOLockUnlock(ivars->lock);
         if (published) {
+            drainTarget(this, ivars, targetID);
             kern_return_t ret = UserDestroyTargetForID(targetID);
             LOG("unregister target %llu: 0x%x", targetID, ret);
         }
         IOLockLock(ivars->lock);
         ivars->targets[targetID].published = false;
+        ivars->targets[targetID].draining = false;
         ivars->targets[targetID].identity = 0;
         IOLockUnlock(ivars->lock);
         release();
@@ -623,7 +663,9 @@ kern_return_t iSCSIKitDext::DaemonDequeueTask(uint64_t epoch, uint64_t taskID, u
     memcpy(descriptor.cdb, task.fCommandDescriptorBlock, sizeof(descriptor.cdb));
     descriptor.seq = seq;
     descriptor.clientEpoch = epoch;
-    descriptor.timeoutMs = task.fTimeoutInMilliSec ? task.fTimeoutInMilliSec : kDefaultTimeoutMs;
+    // What is left of it: our own deadline does not wait for a late dequeue.
+    const uint64_t left = slot->deadline / kNsPerMs, spent = nowNs() / kNsPerMs + kDeadlineGraceMs;
+    descriptor.timeoutMs = static_cast<uint32_t>(left > spent ? left - spent : 1);
     uint64_t length = slot->payload.stagedLength;
     kern_return_t ret = writeOutput(arguments, &descriptor, sizeof(descriptor),
                                     slot->payload.staged, length);
@@ -785,7 +827,10 @@ kern_return_t iSCSIKitDext::DaemonCompleteTask(uint64_t epoch, const void * byte
                reinterpret_cast<const uint8_t *>(bytes) + sizeof(ISCSIKitTaskResponse), transferred);
     }
     SCSIUserParallelResponse response = makeResponse(p.task);
-    response.fCompletionStatus = static_cast<SCSITaskStatus>(reply.status);
+    // TASK SET FULL would park the task in the kernel until another one of the
+    // same target completes, and there may be none. BUSY is retried from above.
+    response.fCompletionStatus = reply.status == kSCSITaskStatus_TASK_SET_FULL
+        ? kSCSITaskStatus_BUSY : static_cast<SCSITaskStatus>(reply.status);
     response.fServiceResponse = kSCSIServiceResponse_TASK_COMPLETE;
     response.fBytesTransferred = transferred;
     // senseLength is uint8_t, so it always fits kMaxSenseBufferSize (256).
@@ -845,15 +890,18 @@ kern_return_t IMPL(iSCSIKitDext, UserDoesHBASupportMultiPathing)
     return kIOReturnSuccess;
 }
 
+// Must not be one of our target ids: the kernel refuses to create that target.
 kern_return_t IMPL(iSCSIKitDext, UserReportInitiatorIdentifier)
 {
-    *id = 7;
+    *id = ISCSIKIT_MAX_TARGETS;
     return kIOReturnSuccess;
 }
 
+// One past the last target: on termination the kernel ends the tasks of the ids
+// below this one only.
 kern_return_t IMPL(iSCSIKitDext, UserReportHighestSupportedDeviceID)
 {
-    *id = ISCSIKIT_MAX_TARGETS - 1;
+    *id = ISCSIKIT_MAX_TARGETS;
     return kIOReturnSuccess;
 }
 
@@ -1052,8 +1100,10 @@ static void publishTask(iSCSIKitDext * dext, iSCSIKitDext_IVars * v, uint64_t ta
     }
 }
 
-// Always answers Request_In_Process: every task, refused ones included, ends in
-// exactly one ParallelTaskCompletion after this has returned.
+// Answers Request_In_Process: every task, refused ones included, ends in exactly
+// one ParallelTaskCompletion after this has returned. The exception is a target
+// being destroyed: a later completion might not find it, so the failure is
+// returned here and the kernel ends the task itself.
 kern_return_t IMPL(iSCSIKitDext, UserProcessParallelTask)
 {
     const uint64_t taskID = parallelRequest.fControllerTaskIdentifier;
@@ -1064,6 +1114,12 @@ kern_return_t IMPL(iSCSIKitDext, UserProcessParallelTask)
 
     TaskSlot * slot = nullptr;
     IOLockLock(ivars->lock);
+    if (parallelRequest.fTargetID < ISCSIKIT_MAX_TARGETS &&
+        ivars->targets[parallelRequest.fTargetID].draining) {
+        IOLockUnlock(ivars->lock);
+        *response = kSCSIServiceResponse_SERVICE_DELIVERY_OR_TARGET_FAILURE;
+        return kIOReturnSuccess;
+    }
     const uint64_t seq = ++ivars->nextSeq;
     ivars->stats.received++;
     recordEventLocked(ivars, kISCSIKitEvReceived, seq, taskID, parallelRequest.fTransferDirection,

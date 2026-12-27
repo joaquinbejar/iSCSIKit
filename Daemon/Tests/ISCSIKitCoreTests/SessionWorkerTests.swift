@@ -115,7 +115,7 @@ final class SessionWorkerTests: XCTestCase {
         time = 1000
         worker.tick()
         runLater()
-        XCTAssertEqual(reports, [1: ["failed"], 2: ["failed"]])
+        XCTAssertEqual(reports, [1: ["timedOut"], 2: ["failed"]])
     }
 
     func testOutageHoldsCommandsUntilTheirDeadline() {

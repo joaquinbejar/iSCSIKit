@@ -39,7 +39,8 @@ final class DextClient: @unchecked Sendable {
     private(set) var epoch: UInt64 = 0
     var onTaskPending: ((_ taskID: UInt64, _ seq: UInt64) -> Void)?
 
-    init(queue: DispatchQueue) throws {
+    /// `anyVersion` skips the version check; only `retire` works then.
+    init(queue: DispatchQueue, anyVersion: Bool = false) throws {
         self.queue = queue
         let service = IOServiceGetMatchingService(
             kIOMainPortDefault,
@@ -50,7 +51,7 @@ final class DextClient: @unchecked Sendable {
 
         let ret = IOServiceOpen(service, mach_task_self_, 0, &connection)
         guard ret == KERN_SUCCESS else { throw DextClientError.ioKit("IOServiceOpen", ret) }
-        try hello()
+        if !anyVersion { try hello() }
     }
 
     private func hello() throws {
@@ -154,8 +155,9 @@ final class DextClient: @unchecked Sendable {
         guard ret == KERN_SUCCESS else { throw DextClientError.ioKit("UnregisterTarget", ret) }
     }
 
-    /// Returns descriptor plus dataOut payload for writes.
-    func dequeueTask(_ taskID: UInt64, seq: UInt64) throws -> (ISCSIKitTaskDescriptor, Data) {
+    /// Returns descriptor plus dataOut payload for writes. No payload (nil) means
+    /// it did not arrive whole: the task is ours and has to be failed.
+    func dequeueTask(_ taskID: UInt64, seq: UInt64) throws -> (ISCSIKitTaskDescriptor, Data?) {
         var input = [taskID, seq]
         let capacity = MemoryLayout<ISCSIKitTaskDescriptor>.size + Int(ISCSIKIT_MAX_TRANSFER)
         var buffer = [UInt8](repeating: 0, count: capacity)
@@ -181,7 +183,7 @@ final class DextClient: @unchecked Sendable {
         guard UInt32(descriptor.direction) == kISCSIKitWrite.rawValue else { return (descriptor, Data()) }
         let start = MemoryLayout<ISCSIKitTaskDescriptor>.size
         let end = start + Int(descriptor.transferLength)
-        guard end <= length else { throw DextClientError.ioKit("DequeueTask short payload", KERN_FAILURE) }
+        guard end <= length else { return (descriptor, nil) }
         let payload = Data(buffer[start..<end])
         return (descriptor, payload)
     }

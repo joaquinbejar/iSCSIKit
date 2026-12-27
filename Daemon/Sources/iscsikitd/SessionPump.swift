@@ -13,10 +13,6 @@ private let kMessageSystemHasPoweredOn: natural_t = 0xE000_0300
 /// sysexits EX_TEMPFAIL: launchd starts the daemon again.
 private let kExitRestart: Int32 = 75
 
-func logError(_ text: String) {
-    FileHandle.standardError.write(Data((text + "\n").utf8))
-}
-
 /// Moves SCSI tasks between the dext and one iSCSI session per target.
 ///
 /// Threads: `dextQueue` takes tasks from the dext and hands each to its
@@ -30,6 +26,7 @@ final class SessionPump: @unchecked Sendable {
         let queue: DispatchQueue
         var worker: SessionWorker!  // only on `queue`
         var timer: DispatchSourceTimer?
+        var identity: UInt64 = 0  // of the LUN found at the first login
 
         init(targetID: UInt64, url: Initiator.TargetURL) {
             self.targetID = targetID
@@ -66,13 +63,16 @@ final class SessionPump: @unchecked Sendable {
     /// Serves every entry as targets 0..n-1 until a signal arrives.
     func run(entries: [DaemonConfig.TargetEntry], allowWrites: Bool = false,
              traceTasks: Bool = false) throws -> Never {
+        // libiscsi writes to the socket without asking for no signal: a reset
+        // connection would kill the daemon, and with it every other disk.
+        signal(SIGPIPE, SIG_IGN)
         self.allowWrites = allowWrites
         self.traceTasks = traceTasks
         guard entries.count <= Int(ISCSIKIT_MAX_TARGETS) else {
             throw ISCSIError.libiscsi("at most \(ISCSIKIT_MAX_TARGETS) targets")
         }
         if allowWrites {
-            print("WARNING: allowWrites is on: medium-modifying commands will reach the target")
+            say("WARNING: allowWrites is on: medium-modifying commands will reach the target")
         }
 
         // The driver first: it accepts one daemon at a time, and logging in
@@ -90,12 +90,12 @@ final class SessionPump: @unchecked Sendable {
         guard Set(identities).count == identities.count else {
             throw ISCSIError.libiscsi("the same LUN is listed twice")
         }
-        try claimTargets()
         for session in sessions.values.sorted(by: { $0.targetID < $1.targetID }) {
             try session.queue.sync { try start(session) }
         }
+        try claimTargets()
 
-        print("task trace: \(trace.path)")
+        say("task trace: \(trace.path)")
         trace.note("daemon started")
         dext.onTaskPending = { [weak self] taskID, seq in
             self?.trace.daemon("Callback", seq: seq, task: taskID)
@@ -114,7 +114,7 @@ final class SessionPump: @unchecked Sendable {
         for targetID in sessions.keys.sorted() {
             try dext.registerTarget(targetID)
         }
-        print("\(sessions.count) target(s) registered: LUNs should appear as disks")
+        say("\(sessions.count) target(s) registered: LUNs should appear as disks")
         dispatchMain()
     }
 
@@ -131,9 +131,9 @@ final class SessionPump: @unchecked Sendable {
     /// never reach another disk.
     private func claimTargets() throws {
         for targetID in 0..<UInt64(ISCSIKIT_MAX_TARGETS) {
-            let identity = sessions[targetID]?.url.identity ?? 0
+            let identity = sessions[targetID]?.identity ?? 0
             if try dext.claimTarget(targetID, identity: identity) { continue }
-            print("target \(targetID): removing the disk of an earlier configuration")
+            say("target \(targetID): removing the disk of an earlier configuration")
             try dext.unregisterTarget(targetID)
             guard waitUntil(seconds: 15, { try self.dext.claimTarget(targetID, identity: identity) }) else {
                 throw ISCSIError.libiscsi("target \(targetID) is still in use by another LUN")
@@ -152,22 +152,23 @@ final class SessionPump: @unchecked Sendable {
 
     private func start(_ session: Session) throws {
         let targetID = session.targetID
-        var known: TargetCapacity?
         session.worker = SessionWorker(
             makeTransport: {
                 LibiscsiTransport(url: session.url, queue: session.queue) { initiator in
                     let capacity = try initiator.readCapacity(lun: session.url.lun)
-                    if let known {
+                    let identity = try initiator.identity(of: session.url, capacity: capacity)
+                    guard session.identity == 0 else {
                         // The kernel still believes in the first one.
-                        guard known.blocks == capacity.blocks, known.blockSize == capacity.blockSize else {
-                            throw ISCSIError.libiscsi("the LUN changed size; restart the daemon")
+                        guard session.identity == identity else {
+                            throw ISCSIError.libiscsi("this is not the same LUN, or its size changed; "
+                                                      + "restart the daemon")
                         }
                         return
                     }
-                    known = capacity
+                    session.identity = identity
                     let device = try initiator.inquiry(lun: session.url.lun)
                     let gib = String(format: "%.1f", Double(capacity.bytes) / 1_073_741_824)
-                    print("target \(targetID): \(device), \(session.url.description), \(gib) GiB")
+                    say("target \(targetID): \(device), \(session.url.description), \(gib) GiB")
                 }
             },
             runLater: { session.queue.async(execute: $0) },
@@ -188,9 +189,9 @@ final class SessionPump: @unchecked Sendable {
     // MARK: - From the dext (dextQueue)
 
     private func takeTask(_ taskID: UInt64, seq: UInt64) {
-        let descriptor: ISCSIKitTaskDescriptor, payload: Data
+        let descriptor: ISCSIKitTaskDescriptor, received: Data?
         do {
-            (descriptor, payload) = try dext.dequeueTask(taskID, seq: seq)
+            (descriptor, received) = try dext.dequeueTask(taskID, seq: seq)
         } catch {
             // Nothing to complete: the dext closes the task itself.
             trace.daemon("DequeueFailed", seq: seq, task: taskID, "error=\"\(error)\"")
@@ -209,13 +210,22 @@ final class SessionPump: @unchecked Sendable {
         let command = SCSICommand(
             seq: seq, taskID: taskID, targetID: descriptor.targetID,
             clientEpoch: descriptor.clientEpoch, cdb: cdb, direction: direction,
-            transferLength: descriptor.transferLength, payload: payload,
+            transferLength: descriptor.transferLength, payload: received ?? Data(),
             deadline: Self.milliseconds() + UInt64(descriptor.timeoutMs))
         if traceTasks {
             trace.daemon("Command", seq: seq, task: taskID, "cdb=\"\(CDB.describe(cdb))\"")
         }
+        guard received != nil else {
+            report(command, .transportFailure("the data to write did not arrive"))
+            return
+        }
         guard let session = sessions[descriptor.targetID] else {
             report(command, .transportFailure("no such target"))
+            return
+        }
+        if let answer = VirtualLUN.answer(lun: descriptor.lun, cdb: cdb,
+                                          transferLength: descriptor.transferLength) {
+            report(command, .answered(answer))
             return
         }
         // Default deny: nothing off the allowlist gets near the transport.
@@ -333,7 +343,7 @@ final class SessionPump: @unchecked Sendable {
         // Quiet only when nothing happened and nothing is waiting.
         guard now.received != reported.received || now.completed != reported.completed
                 || now.pending > 0 || now.inFlight > 0 else { return }
-        print("tasks: \(now.received - reported.received) new, \(now.completed) completed of \(now.received), "
+        say("tasks: \(now.received - reported.received) new, \(now.completed) completed of \(now.received), "
               + "\(now.pending) pending, \(now.inFlight) in flight, max held \(now.maxPending), "
               + "refused \(now.refused), expired \(now.expired), stale \(now.staleResponses)")
         reported = now
@@ -351,7 +361,7 @@ final class SessionPump: @unchecked Sendable {
         }
         powerRootPort = IORegisterForSystemPower(refcon, &notifyPort, callback, &powerNotifier)
         guard powerRootPort != 0, let notifyPort else {
-            FileHandle.standardError.write(Data("power notifications unavailable\n".utf8))
+            logError("power notifications unavailable")
             return
         }
         IONotificationPortSetDispatchQueue(notifyPort, dextQueue)
@@ -384,11 +394,20 @@ final class SessionPump: @unchecked Sendable {
         }
     }
 
-    /// Removes the disks while still serving them, so the kernel can flush.
+    /// Unmounts and then removes the disks. Removing a target cuts its I/O at
+    /// once, so a volume still mounted would lose what it had not written: if
+    /// one is in use, everything stays as it was and the next signal tries again.
     private func shutDown() {
         guard !stopping else { return }
         stopping = true
-        print("shutting down")
+        say("shutting down")
+        for targetID in sessions.keys.sorted() {
+            guard let disk = MountedDisk.name(targetID: targetID),
+                  let reason = MountedDisk.unmount(disk) else { continue }
+            logError("not stopping: \(disk) could not be unmounted: \(reason)")
+            stopping = false
+            return
+        }
         for targetID in sessions.keys { try? dext.unregisterTarget(targetID) }
         for targetID in sessions.keys.sorted()
         where !waitUntil(seconds: 10, { try self.dext.claimTarget(targetID, identity: 0) }) {
@@ -425,6 +444,8 @@ final class SessionPump: @unchecked Sendable {
         if written.wait(timeout: .now() + 5) == .timedOut {
             logError("the trace could not be written in time")
         }
-        exit(code)
+        _ = Output.flush(seconds: 2)
+        // Not exit(): it would flush stdio, and could wait for the disk again.
+        _exit(code)
     }
 }

@@ -16,8 +16,9 @@ final class TraceLog: @unchecked Sendable {
     private var pending: [String] = []
 
     init() {
-        let dir = FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent("Library/Logs/iSCSIKit")
+        // Elsewhere when the boot disk itself is part of what is being tested.
+        let dir = ProcessInfo.processInfo.environment["ISCSIKIT_TRACE_DIR"].map { URL(fileURLWithPath: $0) }
+            ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/iSCSIKit")
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let stamp = ISO8601DateFormatter().string(from: Date())
             .replacingOccurrences(of: ":", with: "")

@@ -1,4 +1,5 @@
 import CLibISCSI
+import CryptoKit
 import Foundation
 
 public enum ISCSIError: Error, CustomStringConvertible {
@@ -167,8 +168,12 @@ public final class Initiator {
         try check(iscsi_set_timeout(context, 0))
     }
 
-    /// Pings the target. Returns how many pings are still unanswered.
+    /// Pings the target. Returns how many pings are still unanswered. While
+    /// earlier output is still queued a ping would only wait behind it and
+    /// count as unanswered by a healthy target; the commands' own deadlines
+    /// watch the session then.
     public func ping() throws -> Int {
+        guard iscsi_out_queue_length(context) == 0 else { return 0 }
         try check(iscsi_nop_out_async(context, nil, nil, 0, nil))
         return Int(iscsi_get_nops_in_flight(context))
     }
@@ -210,6 +215,42 @@ public final class Initiator {
             String(decoding: buffer.prefix(while: { $0 != 0 }), as: UTF8.self)
         }
         return "\(vendor.trimmingCharacters(in: .whitespaces)) \(product.trimmingCharacters(in: .whitespaces))"
+    }
+
+    /// Fingerprint of the LUN behind the URL: its address, what it says it is,
+    /// and its size. A LUN replaced or resized under the same address gets
+    /// another one. Never 0.
+    public func identity(of url: TargetURL, capacity: TargetCapacity) throws -> UInt64 {
+        var data = Data("\(url.target)\n\(url.lun)\n\(capacity.blocks)\n\(capacity.blockSize)\n".utf8)
+        if let page = try vitalProductData(lun: url.lun, page: 0x83) {
+            data += Self.logicalUnitDesignators(page)
+        }
+        if let page = try vitalProductData(lun: url.lun, page: 0x80) { data += page.dropFirst(4) }
+        return SHA256.hash(data: data).prefix(8).reduce(0) { $0 << 8 | UInt64($1) } | 1
+    }
+
+    /// nil when the target does not have the page.
+    private func vitalProductData(lun: Int32, page: UInt8) throws -> Data? {
+        let result = try execute(lun: lun, cdb: Data([0x12, 1, page, 0, 255, 0]),
+                                 direction: .read, transferLength: 255)
+        guard result.status == 0, result.dataIn.count > 4, result.dataIn[1] == page else { return nil }
+        return result.dataIn
+    }
+
+    /// The designators of page 0x83 that name the logical unit. The others name
+    /// the port, and change with the path.
+    static func logicalUnitDesignators(_ page: Data) -> Data {
+        let bytes = [UInt8](page)
+        guard bytes.count > 4 else { return Data() }
+        let end = min(bytes.count, 4 + (Int(bytes[2]) << 8 | Int(bytes[3])))
+        var found = Data(), at = 4
+        while at + 4 <= end {
+            let next = at + 4 + Int(bytes[at + 3])
+            guard next <= end else { break }
+            if bytes[at + 1] & 0x30 == 0 { found += bytes[at..<next] }
+            at = next
+        }
+        return found
     }
 
     // MARK: - Raw CDB passthrough
