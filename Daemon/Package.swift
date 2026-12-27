@@ -27,5 +27,9 @@ let package = Package(
             name: "ISCSIKitCoreTests",
             dependencies: ["ISCSIKitCore"]
         ),
+        .testTarget(
+            name: "DaemonTests",
+            dependencies: ["iscsikitd"]
+        ),
     ]
 )

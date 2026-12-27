@@ -22,18 +22,22 @@ final class TraceLog: @unchecked Sendable {
         kISCSIKitEvDequeueOK.rawValue, kISCSIKitEvResponse.rawValue, kISCSIKitEvCompleted.rawValue,
     ]
 
-    init(full: Bool) {
+    init(full: Bool, directory: URL? = nil, date: Date = Date()) {
         self.full = full
         // Elsewhere when the boot disk itself is part of what is being tested.
-        let dir = ProcessInfo.processInfo.environment["ISCSIKIT_TRACE_DIR"].map { URL(fileURLWithPath: $0) }
+        let dir = directory
+            ?? ProcessInfo.processInfo.environment["ISCSIKIT_TRACE_DIR"].map { URL(fileURLWithPath: $0) }
             ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/iSCSIKit")
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        let stamp = ISO8601DateFormatter().string(from: Date())
+        let stamp = ISO8601DateFormatter().string(from: date)
             .replacingOccurrences(of: ":", with: "")
-        let url = dir.appendingPathComponent("trace-\(stamp).log")
+        // A restart after a kill can be less than a second away. Retain the
+        // earlier process's trace even if the wall clock has not advanced.
+        let suffix = String(format: "%020llu", Self.now())
+        let url = dir.appendingPathComponent("trace-\(stamp)-\(suffix).log")
         path = url.path
-        FileManager.default.createFile(atPath: url.path, contents: nil)
-        handle = try? FileHandle(forWritingTo: url)
+        let fd = open(path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0o600)
+        handle = fd == -1 ? nil : FileHandle(fileDescriptor: fd, closeOnDealloc: true)
         if handle == nil {
             logError("trace log unavailable at \(url.path)")
         }
@@ -48,11 +52,18 @@ final class TraceLog: @unchecked Sendable {
 
     func daemon(_ event: String, seq: UInt64, task: UInt64, _ detail: String = "") {
         append("t=\(Self.now()) src=daemon ev=\(event) seq=\(seq) task=\(task)"
-                       + (detail.isEmpty ? "" : " " + detail))
+                       + (detail.isEmpty ? "" : " " + Self.singleLine(detail)))
     }
 
     func note(_ text: String) {
-        append("t=\(Self.now()) src=daemon ev=Note \(text)")
+        append("t=\(Self.now()) src=daemon ev=Note \(Self.singleLine(text))")
+    }
+
+    // libiscsi can put a newline in the middle of a login diagnostic.
+    private static func singleLine(_ text: String) -> String {
+        guard text.utf8.contains(10) || text.utf8.contains(13) else { return text }
+        return text.replacingOccurrences(of: "\r", with: "\\r", options: .literal)
+                   .replacingOccurrences(of: "\n", with: "\\n", options: .literal)
     }
 
     func dext(_ e: ISCSIKitEvent) {
@@ -78,7 +89,7 @@ final class TraceLog: @unchecked Sendable {
         guard !lines.isEmpty, let handle else { return }
         do {
             try handle.write(contentsOf: Data((lines.joined(separator: "\n") + "\n").utf8))
-            fsync(handle.fileDescriptor)
+            if fsync(handle.fileDescriptor) != 0 { logError("trace: fsync failed (errno \(errno))") }
         } catch {
             logError("trace: \(error)")
         }
