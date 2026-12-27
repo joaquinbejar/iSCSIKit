@@ -182,7 +182,8 @@ class DextLifetimes(unittest.TestCase):
             return p.returncode, p.stdout
 
     def test_completion_recovered_from_ring_after_kill(self):
-        code, out = self.run_logs([START, self.received, self.command],
+        code, out = self.run_logs([START, self.received, self.command,
+                                   "t=1399 src=daemon ev=Note session lost\n"],
                                   [self.received, self.completed, self.restart, END])
         self.assertEqual(code, 0, out)
         self.assertIn("received 1, completed 1", out)

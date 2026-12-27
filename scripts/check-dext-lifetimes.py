@@ -34,6 +34,10 @@ def check(paths, block_size):
         local = set()
         with open(path, errors="replace") as stream:
             for line_no, line in enumerate(stream, 1):
+                # libiscsi can end a diagnostic with a newline before the
+                # trace writer adds its own record separator.
+                if line == "\n":
+                    continue
                 if end or not line.endswith("\n") or not line.startswith("t="):
                     errors.append(f"{path}:{line_no} damaged or misplaced record")
                 line = line.rstrip("\n")
