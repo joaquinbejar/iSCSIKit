@@ -10,541 +10,373 @@ private let kMessageCanSystemSleep: natural_t = 0xE000_0270
 private let kMessageSystemWillSleep: natural_t = 0xE000_0280
 private let kMessageSystemHasPoweredOn: natural_t = 0xE000_0300
 
-/// Drives one libiscsi session from the pump queue: watches its socket with
-/// dispatch sources and lets libiscsi make progress whenever the socket is
-/// readable, writable (only while it has output pending) or a second has
-/// passed (command timeouts). This is what lets many commands be in flight
-/// on one session without threads: every libiscsi call still happens on
-/// `queue`.
-final class SessionLoop {
-    private let initiator: Initiator
-    private let queue: DispatchQueue
-    private var reader: DispatchSourceRead?
-    private var writer: DispatchSourceWrite?
-    private var writerActive = false
-    private var timer: DispatchSourceTimer?
-    /// Called on `queue` when libiscsi reports a transport failure.
-    var onTransportError: ((Error) -> Void)?
+/// sysexits EX_TEMPFAIL: launchd starts the daemon again.
+private let kExitRestart: Int32 = 75
 
-    init(initiator: Initiator, queue: DispatchQueue) {
-        self.initiator = initiator
-        self.queue = queue
-    }
-
-    func start() {
-        attach()
-        let timer = DispatchSource.makeTimerSource(queue: queue)
-        timer.schedule(deadline: .now() + 1, repeating: 1)
-        timer.setEventHandler { [weak self] in self?.pump(events: 0) }
-        timer.resume()
-        self.timer = timer
-    }
-
-    /// After a reconnect libiscsi owns a new socket; re-arm the sources on it.
-    func restart() {
-        detach()
-        attach()
-    }
-
-    func stop() {
-        detach()
-        timer?.cancel()
-        timer = nil
-    }
-
-    /// Re-evaluate whether libiscsi wants POLLOUT; call after queueing work.
-    func update() {
-        let wantsWrite = initiator.wantedEvents & POLLOUT != 0
-        if wantsWrite, !writerActive {
-            writer?.resume()
-            writerActive = true
-        } else if !wantsWrite, writerActive {
-            writer?.suspend()
-            writerActive = false
-        }
-    }
-
-    private func attach() {
-        let fd = initiator.fileDescriptor
-        guard fd >= 0 else { return }
-        let reader = DispatchSource.makeReadSource(fileDescriptor: fd, queue: queue)
-        reader.setEventHandler { [weak self] in self?.pump(events: POLLIN) }
-        reader.resume()
-        self.reader = reader
-        let writer = DispatchSource.makeWriteSource(fileDescriptor: fd, queue: queue)
-        writer.setEventHandler { [weak self] in self?.pump(events: POLLOUT) }
-        // Created suspended; `update` resumes it only while output is pending.
-        self.writer = writer
-        writerActive = false
-        update()
-    }
-
-    private func detach() {
-        reader?.cancel()
-        reader = nil
-        // A suspended source must be resumed before it can be cancelled.
-        if let writer {
-            if !writerActive { writer.resume() }
-            writer.cancel()
-        }
-        writer = nil
-        writerActive = false
-    }
-
-    private func pump(events: Int32) {
-        do {
-            try initiator.service(events: events)
-        } catch {
-            onTransportError?(error)
-            return
-        }
-        update()
-    }
-}
-
-/// Bridges one or more iSCSI sessions to the dext and pumps SCSI tasks
-/// between the kernel and the remote targets until killed.
+/// Moves SCSI tasks between the dext and one iSCSI session per target.
 ///
-/// Thread-safety: every mutable access happens on `queue` (the dext callback,
-/// libiscsi socket events, power notifications and signal handling are all
-/// pinned to it), which is what makes the unchecked Sendable conformance
-/// sound. libiscsi contexts are not thread-safe; each session's context is
-/// only ever touched on `queue`.
+/// Threads: `dextQueue` takes tasks from the dext and hands each to its
+/// session's own queue; everything about a session, completions included,
+/// happens there, so one target logging in again does not hold up the others.
+/// The trace has its own queue because it waits for the disk.
 final class SessionPump: @unchecked Sendable {
-    final class Session {
-        let initiator: Initiator
+    private final class Session: @unchecked Sendable {
+        let targetID: UInt64
         let url: Initiator.TargetURL
-        let loop: SessionLoop
-        var reconnecting = false
+        let queue: DispatchQueue
+        var worker: SessionWorker!  // only on `queue`
+        var timer: DispatchSourceTimer?
+        var identity: UInt64 = 0  // of the LUN found at the first login
 
-        init(initiator: Initiator, url: Initiator.TargetURL, loop: SessionLoop) {
-            self.initiator = initiator
+        init(targetID: UInt64, url: Initiator.TargetURL) {
+            self.targetID = targetID
             self.url = url
-            self.loop = loop
+            queue = DispatchQueue(label: "com.taunais.iscsikit.session.\(targetID)")
         }
     }
 
-    private let queue = DispatchQueue(label: "com.taunais.iscsikit.pump")
+    private let dextQueue = DispatchQueue(label: "com.taunais.iscsikit.dext")
+    private let traceQueue = DispatchQueue(label: "com.taunais.iscsikit.trace")
+    // Only this queue may wait for the disk the trace is on: that disk can be
+    // stuck because of us, and the counters must still come out then.
+    private let traceFileQueue = DispatchQueue(label: "com.taunais.iscsikit.tracefile")
+    private let statsQueue = DispatchQueue(label: "com.taunais.iscsikit.stats")
+    private let stopQueue = DispatchQueue(label: "com.taunais.iscsikit.stop")
+    private var trace: TraceLog!
+    // Set once in run(), before anything else is started.
+    private var dext: DextClient!
     private var sessions: [UInt64: Session] = [:]
+    private var allowWrites = false
+    private var traceTasks = false
 
-    /// Where the pump's time goes, printed every few seconds while busy so
-    /// the next bottleneck is measured rather than guessed.
-    private struct Stats {
-        var tasks = 0
-        var dequeueSeconds = 0.0
-        var completeSeconds = 0.0
-        var maxInFlight = 0
-        var lastReport = Date()
-    }
-    /// Tasks recovered by the stuck-task sweep (lost notifications); never
-    /// reset, so one recovery is not hidden by the next stats window.
-    private var stuckRecoveries = 0
-    private var stuckTimer: DispatchSourceTimer?
-    /// Task trace (dext ring + daemon events), flushed to disk with fsync.
-    private let trace = TraceLog()
-    private var traceTimer: DispatchSourceTimer?
-    private var dextEventIndex: UInt64 = 0
-    private var dextEventsLost: UInt64 = 0
-    private var stats = Stats()
-    private var statsTimer: DispatchSourceTimer?
-    private var dext: DextClient?
+    private var timers: [DispatchSourceTimer] = []
+    private var dextEventIndex: UInt64 = 0  // traceQueue
+    private var dextEventsLost: UInt64 = 0  // traceQueue
+    private var reported = ISCSIKitStats()  // statsQueue
+    private var recoveredTasks = 0          // dextQueue
+    private var acceptingTasks = true       // dextQueue
+    private var stopping = false            // stopQueue
     private var powerNotifier: io_object_t = 0
     private var powerRootPort: io_connect_t = 0
 
-    /// Connects every entry, registers targets 0..n-1 with the dext, and
-    /// blocks pumping tasks until SIGINT.
-    /// Opt-in from the config file; false keeps every write off the wire.
-    private var allowWrites = false
-    /// Opt-in from the config file: log every command with its LBA and result.
-    private var traceTasks = false
+    static func milliseconds() -> UInt64 { TraceLog.now() / 1_000_000 }
 
-    /// Decodes the CDB far enough to say what the command actually targets.
-    /// A failing format is diagnosed by which command failed and where, not
-    /// by the payload, so this prints opcode, LBA and block count for every
-    /// command the kernel issues.
-    private static func describe(_ cdb: Data) -> String {
-        guard let opcode = cdb.first else { return "empty" }
-        func be(_ offset: Int, _ width: Int) -> UInt64 {
-            var value: UInt64 = 0
-            for i in 0..<width where offset + i < cdb.count {
-                value = (value << 8) | UInt64(cdb[cdb.startIndex + offset + i])
-            }
-            return value
-        }
-        let name: String
-        var lba: UInt64?
-        var blocks: UInt64?
-        switch opcode {
-        case 0x00: name = "TEST UNIT READY"
-        case 0x03: name = "REQUEST SENSE"
-        case 0x04: name = "FORMAT UNIT"
-        case 0x08: name = "READ(6)";  lba = be(1, 3) & 0x1FFFFF; blocks = be(4, 1)
-        case 0x0A: name = "WRITE(6)"; lba = be(1, 3) & 0x1FFFFF; blocks = be(4, 1)
-        case 0x12: name = "INQUIRY"
-        case 0x15: name = "MODE SELECT(6)"
-        case 0x1A: name = "MODE SENSE(6)"
-        case 0x1B: name = "START STOP UNIT"
-        case 0x1E: name = "PREVENT ALLOW MEDIUM REMOVAL"
-        case 0x25: name = "READ CAPACITY(10)"
-        case 0x28: name = "READ(10)";  lba = be(2, 4); blocks = be(7, 2)
-        case 0x2A: name = "WRITE(10)"; lba = be(2, 4); blocks = be(7, 2)
-        case 0x2F: name = "VERIFY(10)"; lba = be(2, 4); blocks = be(7, 2)
-        case 0x35: name = "SYNCHRONIZE CACHE(10)"; lba = be(2, 4); blocks = be(7, 2)
-        case 0x41: name = "WRITE SAME(10)"; lba = be(2, 4); blocks = be(7, 2)
-        case 0x42: name = "UNMAP"
-        case 0x48: name = "SANITIZE"
-        case 0x4D: name = "LOG SENSE"
-        case 0x55: name = "MODE SELECT(10)"
-        case 0x5A: name = "MODE SENSE(10)"
-        case 0x88: name = "READ(16)";  lba = be(2, 8); blocks = be(10, 4)
-        case 0x8A: name = "WRITE(16)"; lba = be(2, 8); blocks = be(10, 4)
-        case 0x8F: name = "VERIFY(16)"; lba = be(2, 8); blocks = be(10, 4)
-        case 0x91: name = "SYNCHRONIZE CACHE(16)"; lba = be(2, 8); blocks = be(10, 4)
-        case 0x93: name = "WRITE SAME(16)"; lba = be(2, 8); blocks = be(10, 4)
-        case 0x9E: name = "SERVICE ACTION IN(16)/\(String(format: "%02x", cdb.count > 1 ? cdb[cdb.startIndex + 1] & 0x1F : 0))"
-        case 0xA0: name = "REPORT LUNS"
-        case 0xA3: name = "MAINTENANCE IN"
-        default:   name = "opcode 0x\(String(format: "%02x", opcode))"
-        }
-        var text = name
-        if let lba { text += " lba \(lba)" }
-        if let blocks { text += " blocks \(blocks)" }
-        return text
-    }
-
+    /// Serves every entry as targets 0..n-1 until a signal arrives.
     func run(entries: [DaemonConfig.TargetEntry], allowWrites: Bool = false,
              traceTasks: Bool = false) throws -> Never {
+        // libiscsi writes to the socket without asking for no signal: a reset
+        // connection would kill the daemon, and with it every other disk.
+        signal(SIGPIPE, SIG_IGN)
         self.allowWrites = allowWrites
         self.traceTasks = traceTasks
+        trace = TraceLog(full: traceTasks)
+        guard entries.count <= Int(ISCSIKIT_MAX_TARGETS) else {
+            throw ISCSIError.libiscsi("at most \(ISCSIKIT_MAX_TARGETS) targets")
+        }
         if allowWrites {
-            print("WARNING: allowWrites is on — medium-modifying commands will reach the target")
+            say("WARNING: allowWrites is on: medium-modifying commands will reach the target")
         }
-        try queue.sync {
-            for (index, entry) in entries.enumerated() {
-                let targetID = UInt64(index)
-                let initiator = try Initiator()
-                var url = try initiator.parseURL(entry.url)
-                if let user = entry.mutualUsername, let pass = entry.mutualPassword {
-                    url = url.withMutualCHAP(CHAPCredentials(username: user, password: pass))
-                }
-                try initiator.connect(to: url)
-                let device = try initiator.inquiry(lun: url.lun)
-                let capacity = try initiator.readCapacity(lun: url.lun)
-                let loop = SessionLoop(initiator: initiator, queue: queue)
-                let session = Session(initiator: initiator, url: url, loop: loop)
-                loop.onTransportError = { [weak self, weak session] error in
-                    guard let self, let session else { return }
-                    self.reconnect(session, targetID: targetID, reason: "\(error)")
-                }
-                loop.start()
-                sessions[targetID] = session
-                let gib = Double(capacity.bytes) / 1_073_741_824
-                print("target \(targetID): \(device) — \(url.description), \(String(format: "%.1f", gib)) GiB")
+
+        // The driver first: it accepts one daemon at a time, and logging in
+        // would take the sessions away from the one already running.
+        dext = try DextClient(queue: dextQueue)
+        let parser = try Initiator()
+        for (index, entry) in entries.enumerated() {
+            var url = try parser.parseURL(entry.url)
+            if let user = entry.mutualUsername, let pass = entry.mutualPassword {
+                url = url.withMutualCHAP(CHAPCredentials(username: user, password: pass))
             }
+            sessions[UInt64(index)] = Session(targetID: UInt64(index), url: url)
+        }
+        let identities = sessions.values.map(\.url.identity)
+        guard Set(identities).count == identities.count else {
+            throw ISCSIError.libiscsi("the same LUN is listed twice")
+        }
+        for session in sessions.values.sorted(by: { $0.targetID < $1.targetID }) {
+            try session.queue.sync { try start(session) }
+        }
+        try claimTargets()
 
-            let dext = try DextClient(queue: queue)
-            self.dext = dext
-            dext.onTaskPending = { [weak self] taskID, seq in
-                self?.trace.daemon("Callback", seq: seq, task: taskID)
-                self?.handleTask(taskID, seq: seq)
+        say("task trace: \(trace.path)")
+        // What the driver's ring still has of earlier daemons goes before the
+        // mark, so that any loss after it is a loss of this run.
+        _ = traceQueue.sync { drainTrace() }
+        trace.note("daemon started")
+        dext.onTaskPending = { [weak self] taskID, seq in
+            self?.trace.routine("Callback", seq: seq, task: taskID)
+            self?.takeTask(taskID, seq: seq)
+        }
+        try dext.registerCallback()
+        // Safety net for lost notifications.
+        every(1000, on: dextQueue) { [weak self] in self?.sweepPending() }
+        // The dext's ring holds ISCSIKIT_EVENT_RING events, about 6 per task.
+        every(100, on: traceQueue) { [weak self] in _ = self?.drainTrace() }
+        every(250, on: traceFileQueue) { [weak self] in self?.trace.flush() }
+        every(5000, on: statsQueue) { [weak self] in self?.reportStats() }
+
+        // A signal during registration must not let shutdown snapshot a
+        // partial set of devices, then race the remaining registrations.
+        try stopQueue.sync {
+            installSignalHandlers()
+            registerForPowerNotifications()
+            for targetID in sessions.keys.sorted() {
+                try dext.registerTarget(targetID)
             }
-            print("task trace: \(trace.path)")
-            trace.note("daemon started")
-            try dext.registerCallback()
-
-            let timer = DispatchSource.makeTimerSource(queue: queue)
-            timer.schedule(deadline: .now() + 5, repeating: 5)
-            timer.setEventHandler { [weak self] in self?.reportStats() }
-            timer.resume()
-            statsTimer = timer
-
-            // Safety net for lost "task pending" notifications: once a
-            // second, ask the dext for tasks queued but never dequeued.
-            let stuck = DispatchSource.makeTimerSource(queue: queue)
-            stuck.schedule(deadline: .now() + 1, repeating: 1)
-            stuck.setEventHandler { [weak self] in self?.sweepStuckTasks() }
-            stuck.resume()
-            stuckTimer = stuck
-
-            // Drain the dext's event ring and persist both sides' events.
-            // The ring holds ISCSIKIT_EVENT_RING events (about 7 per task),
-            // so 4 Hz keeps up with several thousand tasks/s.
-            let traceTimer = DispatchSource.makeTimerSource(queue: queue)
-            traceTimer.schedule(deadline: .now() + .milliseconds(250),
-                                repeating: .milliseconds(250))
-            traceTimer.setEventHandler { [weak self] in self?.drainTrace() }
-            traceTimer.resume()
-            self.traceTimer = traceTimer
         }
-
-        // Register targets OFF the pump queue: UserCreateTargetForID blocks in
-        // the kernel until the target's initial probe (INQUIRY…) completes,
-        // and those probe CDBs are served by the pump. Registering from the
-        // pump queue deadlocks the whole stack.
-        guard let dext else { throw DextClientError.serviceNotFound }
-        for targetID in sessions.keys.sorted() {
-            try dext.registerTarget(targetID)
-        }
-        print("\(sessions.count) target(s) registered — LUNs should appear as disks")
-
-        registerForPowerNotifications()
-        installSignalHandler()
+        say("\(sessions.count) target(s) registered: LUNs should appear as disks")
         dispatchMain()
     }
 
-    // MARK: - Task pump (always on `queue`)
-
-    /// Copies every new dext trace event into the trace file, then fsyncs.
-    private func drainTrace() {
-        guard let dext else { return }
-        while true {
-            let batch: (events: [ISCSIKitEvent], next: UInt64, lost: UInt64)
-            do {
-                batch = try dext.readEvents(from: dextEventIndex)
-            } catch {
-                trace.note("ReadEvents failed: \(error)")
-                break
-            }
-            if batch.lost > 0 {
-                dextEventsLost += batch.lost
-                trace.note("dext ring overwrote \(batch.lost) events (total lost \(dextEventsLost))")
-            }
-            for event in batch.events { trace.dext(event) }
-            dextEventIndex = batch.next
-            if batch.events.count < Int(ISCSIKIT_EVENT_BATCH) { break }
-        }
-        trace.flush()
+    private func every(_ ms: Int, on queue: DispatchQueue, _ body: @escaping () -> Void) {
+        let timer = DispatchSource.makeTimerSource(queue: queue)
+        timer.schedule(deadline: .now() + .milliseconds(ms), repeating: .milliseconds(ms))
+        timer.setEventHandler(handler: body)
+        timer.resume()
+        timers.append(timer)
     }
 
-    /// Recovers tasks that sit in the dext's `pending` state for over 2 s.
-    /// Dequeue only succeeds for pending slots, so this cannot double-run a
-    /// task the notification path already took.
-    private func sweepStuckTasks() {
-        guard let dext else { return }
-        let stuck: [(taskID: UInt64, ageMs: UInt64, seq: UInt64)]
-        do {
-            stuck = try dext.listPending(minAgeMs: 2000)
-        } catch {
-            FileHandle.standardError.write(Data("stuck sweep failed: \(error)\n".utf8))
+    /// Targets outlive the daemon. Before any task is served, removes those an
+    /// earlier one left under our ids that are not the same LUN: their I/O must
+    /// never reach another disk.
+    private func claimTargets() throws {
+        for targetID in 0..<UInt64(ISCSIKIT_MAX_TARGETS) {
+            let identity = sessions[targetID]?.identity ?? 0
+            if try dext.claimTarget(targetID, identity: identity) { continue }
+            let previous = try MountedDisk.snapshot(targets: [targetID])
+            guard !previous.contains(where: { $0.mountPoint != nil || $0.openLeaf }) else {
+                throw ISCSIError.libiscsi("target \(targetID) still has media in use by an earlier configuration")
+            }
+            say("target \(targetID): removing the disk of an earlier configuration")
+            try dext.unregisterTarget(targetID)
+            guard waitUntil(seconds: 15, { try self.dext.claimTarget(targetID, identity: identity) }) else {
+                throw ISCSIError.libiscsi("target \(targetID) is still in use by another LUN")
+            }
+        }
+    }
+
+    private func waitUntil(seconds: Double, _ condition: () throws -> Bool) -> Bool {
+        let end = ProcessInfo.processInfo.systemUptime + seconds
+        repeat {
+            if (try? condition()) == true { return true }
+            let left = end - ProcessInfo.processInfo.systemUptime
+            if left <= 0 { break }
+            usleep(UInt32(min(0.1, left) * 1_000_000))
+        } while ProcessInfo.processInfo.systemUptime < end
+        return false
+    }
+
+    private func start(_ session: Session) throws {
+        let targetID = session.targetID
+        let allowWrites = allowWrites
+        session.worker = SessionWorker(
+            makeTransport: {
+                LibiscsiTransport(url: session.url, queue: session.queue,
+                                  endEarlierCommands: allowWrites) { initiator in
+                    let capacity = try initiator.readCapacity(lun: session.url.lun)
+                    let identity = try initiator.identity(of: session.url, capacity: capacity)
+                    guard session.identity == 0 else {
+                        // The kernel still believes in the first one.
+                        guard session.identity == identity else {
+                            throw ISCSIError.libiscsi("this is not the same LUN, or its size changed; "
+                                                      + "restart the daemon")
+                        }
+                        return
+                    }
+                    session.identity = identity
+                    let device = try initiator.inquiry(lun: session.url.lun)
+                    let gib = String(format: "%.1f", Double(capacity.bytes) / 1_073_741_824)
+                    say("target \(targetID): \(device), \(session.url.description), \(gib) GiB")
+                }
+            },
+            runLater: { session.queue.async(execute: $0) },
+            now: Self.milliseconds,
+            log: { [weak self] text in
+                logError("target \(targetID): \(text)")
+                self?.trace.note("target \(targetID): \(text)")
+            },
+            report: { [weak self] in self?.report($0, $1) })
+        try session.worker.start()
+        let timer = DispatchSource.makeTimerSource(queue: session.queue)
+        timer.schedule(deadline: .now() + 1, repeating: 1)
+        timer.setEventHandler { [weak session] in session?.worker.tick() }
+        timer.resume()
+        session.timer = timer
+    }
+
+    // MARK: - From the dext (dextQueue)
+
+    private func takeTask(_ taskID: UInt64, seq: UInt64) {
+        guard acceptingTasks else {
+            // Still pending in the dext. Only its target drain can end it.
+            trace.routine("StopPending", seq: seq, task: taskID)
             return
         }
-        for entry in stuck {
-            stuckRecoveries += 1
-            print(String(format: "STUCK pending task %llu seq %llu age %.1fs; recovering (total recoveries %d)",
-                         entry.taskID, entry.seq, Double(entry.ageMs) / 1000, stuckRecoveries))
-            trace.daemon("STUCK", seq: entry.seq, task: entry.taskID,
-                         "ageMs=\(entry.ageMs) recoveries=\(stuckRecoveries)")
-            handleTask(entry.taskID, seq: entry.seq)
-        }
-        if !stuck.isEmpty { trace.flush() }
-    }
-
-    /// Dequeues one task from the dext and queues it on the session without
-    /// waiting for the answer, so up to the dext's slot count can be in
-    /// flight on the wire at once; `finish` completes it when libiscsi calls
-    /// back. `seq` is what the notification said; the descriptor's seq is
-    /// authoritative once dequeued.
-    private func handleTask(_ taskID: UInt64, seq notifiedSeq: UInt64) {
-        guard let dext else { return }
-        let dequeued: (ISCSIKitTaskDescriptor, Data)
+        let descriptor: ISCSIKitTaskDescriptor, received: Data?
         do {
-            let t0 = Date()
-            dequeued = try dext.dequeueTask(taskID)
-            stats.dequeueSeconds += Date().timeIntervalSince(t0)
+            (descriptor, received) = try dext.dequeueTask(taskID, seq: seq)
         } catch {
-            // Never complete anything here: we hold no descriptor, and a
-            // completion by task id could fail a different in-flight task
-            // reusing that id. If the slot had gone in flight the dext has
-            // already failed that exact task (by seq).
-            trace.daemon("DequeueFailed", seq: notifiedSeq, task: taskID, "error=\"\(error)\"")
-            FileHandle.standardError.write(Data("task \(taskID) seq \(notifiedSeq) dequeue failed: \(error)\n".utf8))
+            // Nothing to complete: the dext closes the task itself.
+            trace.daemon("DequeueFailed", seq: seq, task: taskID, "error=\"\(error)\"")
+            if CompletionError(code: error.dextCode) == .detached { dextGone(error) }
             return
         }
-        let (descriptor, dataOut) = dequeued
-        let seq = descriptor.seq
-        trace.daemon("DequeueOK", seq: seq, task: taskID,
-                     "notifiedSeq=\(notifiedSeq) len=\(descriptor.transferLength) dir=\(descriptor.direction)")
+        trace.routine("DequeueOK", seq: seq, task: taskID,
+                     "len=\(descriptor.transferLength) dir=\(descriptor.direction)")
+        let direction: Initiator.TransferDirection
+        switch UInt32(descriptor.direction) {
+        case kISCSIKitWrite.rawValue: direction = .write
+        case kISCSIKitRead.rawValue: direction = .read
+        default: direction = .none
+        }
+        let cdb = withUnsafeBytes(of: descriptor.cdb) { Data($0.prefix(Int(descriptor.cdbLength))) }
+        let command = SCSICommand(
+            seq: seq, taskID: taskID, targetID: descriptor.targetID,
+            clientEpoch: descriptor.clientEpoch, cdb: cdb, direction: direction,
+            transferLength: descriptor.transferLength, payload: received ?? Data(),
+            deadline: descriptor.deadlineNs / 1_000_000)
+        if traceTasks {
+            trace.daemon("Command", seq: seq, task: taskID, "cdb=\"\(CDB.describe(cdb))\"")
+        }
+        guard received != nil else {
+            report(command, .transportFailure("the data to write did not arrive"))
+            return
+        }
+        guard let session = sessions[descriptor.targetID] else {
+            report(command, .transportFailure("no such target"))
+            return
+        }
+        if let answer = VirtualLUN.answer(lun: descriptor.lun, cdb: cdb,
+                                          transferLength: descriptor.transferLength) {
+            report(command, .answered(answer))
+            return
+        }
+        // Default deny: nothing off the allowlist gets near the transport.
+        if !allowWrites, !ReadOnlyPolicy.isAllowed(cdb: cdb) {
+            trace.daemon("Rejected", seq: seq, task: taskID, "cdb=\"\(CDB.describe(cdb))\"")
+            report(command, .answered(Initiator.RawResult(
+                status: 0x02, dataIn: Data(), sense: Data(ReadOnlyPolicy.writeProtectedSense()),
+                residual: 0)))
+            return
+        }
+        session.queue.async { session.worker.submit(command) }
+    }
+
+    /// Takes tasks that have waited over 2 s: their notification was lost.
+    /// Harmless if it was only late, since a task can be dequeued once.
+    private func sweepPending() {
+        guard acceptingTasks else { return }
+        let waiting: [(taskID: UInt64, ageMs: UInt64, seq: UInt64)]
         do {
-            stats.tasks += 1
-            guard let session = sessions[descriptor.targetID] else {
-                try completeFailed(taskID: taskID, targetID: descriptor.targetID, seq: seq)
-                return
-            }
-
-            var cdb = descriptor.cdb
-            let cdbData = withUnsafeBytes(of: &cdb) {
-                Data($0.prefix(Int(descriptor.cdbLength)))
-            }
-
-            // Default-deny read-only guard: anything not on the allowlist is
-            // rejected before it can reach the transport, so no destructive
-            // command (WRITE, SANITIZE, WRITE SAME, UNMAP, FORMAT, WRITE LONG,
-            // an unknown/vendor opcode, …) can ever touch the disk. The write
-            // data path is broken on Apple Silicon macOS 26 anyway (the kernel
-            // stages zeros); remove this guard only once that is fixed and
-            // verified.
-            if !allowWrites, !ReadOnlyPolicy.isAllowed(cdb: cdbData) {
-                try completeWriteProtected(taskID: descriptor.taskID,
-                                           targetID: descriptor.targetID, seq: seq)
-                print("task \(taskID): cdb 0x\(String(format: "%02x", descriptor.cdb.0)) REJECTED (read-only)")
-                return
-            }
-
-            if traceTasks {
-                let nonzero = dataOut.reduce(0) { $1 != 0 ? $0 + 1 : $0 }
-                print("task \(taskID) -> \(Self.describe(cdbData)) len \(descriptor.transferLength) dir \(descriptor.direction) payloadNonzero \(nonzero)")
-            }
-
-            let direction: Initiator.TransferDirection
-            switch UInt32(descriptor.direction) {
-            case kISCSIKitWrite.rawValue: direction = .write
-            case kISCSIKitRead.rawValue: direction = .read
-            default: direction = .none
-            }
-
-            // Address the LUN the session actually logged into, not
-            // descriptor.lun: the virtual HBA always presents LUN 0, so the
-            // kernel's task carries 0 while the remote LUN may be any value.
-            let targetID = descriptor.targetID
-            let responseTaskID = descriptor.taskID
-            // dataOut.count is NOT the payload size: the dequeue output buffer
-            // is out of line, and IOKit then reports the caller's full buffer
-            // (1 MiB) as the output length. Reporting that as bytes written
-            // made every write complete as 1 MiB, so pwrite() returned more
-            // than requested (dd "short write", wipefs err=45, -69825).
-            let outCount = min(dataOut.count, Int(descriptor.transferLength))
-            try session.initiator.executeAsync(
-                lun: session.url.lun,
-                cdb: cdbData,
-                direction: direction,
-                transferLength: descriptor.transferLength,
-                dataOut: direction == .write ? dataOut.prefix(Int(descriptor.transferLength)) : nil
-            ) { [weak self] outcome in
-                self?.finish(taskID: responseTaskID, seq: seq, targetID: targetID,
-                             direction: direction, bytesOut: outCount, outcome: outcome)
-            }
-            // libiscsi now has output pending; make sure POLLOUT is watched.
-            session.loop.update()
-            stats.maxInFlight = max(stats.maxInFlight, session.initiator.inFlight)
+            waiting = try dext.listPending(minAgeMs: 2000)
         } catch {
-            FileHandle.standardError.write(Data("task \(taskID) failed: \(error)\n".utf8))
-            try? completeFailed(taskID: taskID, targetID: descriptor.targetID, seq: seq)
+            if CompletionError(code: error.dextCode) == .detached { dextGone(error) }
+            return
+        }
+        for entry in waiting {
+            recoveredTasks += 1
+            logError("STUCK task \(entry.taskID) seq \(entry.seq) after \(entry.ageMs) ms "
+                     + "(\(recoveredTasks) recovered so far)")
+            trace.daemon("STUCK", seq: entry.seq, task: entry.taskID, "ageMs=\(entry.ageMs)")
+            takeTask(entry.taskID, seq: entry.seq)
         }
     }
 
-    /// Completion for a queued command; runs on `queue` from the session's
-    /// socket service.
-    private func finish(taskID: UInt64, seq: UInt64, targetID: UInt64,
-                        direction: Initiator.TransferDirection,
-                        bytesOut: Int, outcome: Result<Initiator.RawResult, Error>) {
-        guard let dext else { return }
+    // MARK: - To the dext (session queue, or dextQueue for refusals)
+
+    private func report(_ command: SCSICommand, _ outcome: CommandOutcome) {
+        var response = ISCSIKitTaskResponse()
+        response.taskID = command.taskID
+        response.targetID = command.targetID
+        response.seq = command.seq
+        response.clientEpoch = command.clientEpoch
+        var dataIn = Data()
         switch outcome {
-        case .success(let result):
-            trace.daemon("Response", seq: seq, task: taskID,
-                         "status=0x\(String(result.status, radix: 16)) residual=\(result.residual) dataIn=\(result.dataIn.count)")
-            if traceTasks, result.status != 0 {
-                print("task \(taskID) <- status 0x\(String(format: "%02x", result.status)) sense \(result.sense.map { String(format: "%02x", $0) }.joined())")
-            } else if traceTasks {
-                print("task \(taskID) <- GOOD in \(result.dataIn.count)B")
-            }
-            var response = ISCSIKitTaskResponse()
-            response.taskID = taskID
-            response.targetID = targetID
+        case .answered(let result):
+            trace.routine("Response", seq: command.seq, task: command.taskID,
+                         "status=0x\(String(result.status, radix: 16)) residual=\(result.residual) "
+                         + "dataIn=\(result.dataIn.count)"
+                         + (result.sense.isEmpty ? "" : " sense=\(result.sense.map { String(format: "%02x", $0) }.joined())"))
             response.status = result.status
-            // Bytes sent are not bytes written: a write counts only what the
-            // target accepted, i.e. nothing unless GOOD, minus its residual.
-            response.bytesTransferred = direction == .write
-                ? (result.status == 0 ? UInt64(max(0, bytesOut - result.residual)) : 0)
-                : UInt64(result.dataIn.count)
-            withUnsafeMutableBytes(of: &response.sense) { senseBuffer in
-                let count = min(result.sense.count, senseBuffer.count)
-                result.sense.copyBytes(to: senseBuffer, count: count)
-                response.senseLength = UInt8(count)
+            dataIn = result.dataIn
+            // A write moved only what the target accepted: nothing unless GOOD.
+            response.bytesTransferred = command.direction == .write
+                ? (result.status == 0 ? UInt64(max(0, Int(command.transferLength) - result.residual)) : 0)
+                : UInt64(dataIn.count)
+            withUnsafeMutableBytes(of: &response.sense) { buffer in
+                response.senseLength = UInt8(result.sense.copyBytes(to: buffer))
             }
-            let t0 = Date()
-            if (try? sendCompletion(response, dataIn: result.dataIn, seq: seq)) != nil {
-                stats.completeSeconds += Date().timeIntervalSince(t0)
-            }
-        case .failure(let error):
-            // A transport failure (cancelled, timed out, connection lost) is
-            // reported to the kernel as a failed task, which it retries; the
-            // session itself is reconnected once, not once per task.
-            FileHandle.standardError.write(Data("task \(taskID) transport error: \(error)\n".utf8))
-            trace.daemon("TransportError", seq: seq, task: taskID, "error=\"\(error)\"")
-            try? completeFailed(taskID: taskID, targetID: targetID, seq: seq)
-            if let session = sessions[targetID] {
-                reconnect(session, targetID: targetID, reason: "\(error)")
-            }
+        case .transportFailure(let reason):
+            trace.daemon("TransportError", seq: command.seq, task: command.taskID, "error=\"\(reason)\"")
+            response.outcome = UInt8(kISCSIKitOutcomeTransport.rawValue)
+        case .timedOut(let sent):
+            trace.daemon("TransportError", seq: command.seq, task: command.taskID,
+                         "error=\"timed out, \(sent ? "sent: result unknown" : "never sent")\"")
+            response.outcome = UInt8(kISCSIKitOutcomeTimeout.rawValue)
         }
-    }
-
-    /// Transparent reconnect. iSCSI is designed for this: the target replays
-    /// nothing, in-flight commands come back cancelled (and are failed to the
-    /// kernel, which resubmits them), and the socket is re-armed.
-    private func reconnect(_ session: Session, targetID: UInt64, reason: String) {
-        guard !session.reconnecting else { return }
-        session.reconnecting = true
-        defer { session.reconnecting = false }
-        FileHandle.standardError.write(Data("target \(targetID): \(reason); reconnecting\n".utf8))
         do {
-            try session.initiator.reconnect()
-            session.loop.restart()
+            try complete(response, dataIn)
         } catch {
-            FileHandle.standardError.write(
-                Data("target \(targetID) reconnect failed: \(error)\n".utf8))
+            switch CompletionError(code: error.dextCode) {
+            case .stale: break  // already closed by the dext
+            case .detached: dextGone(error)
+            case .failTask:
+                response.outcome = UInt8(kISCSIKitOutcomeTransport.rawValue)
+                response.senseLength = 0
+                response.bytesTransferred = 0
+                // If this fails too, the dext's own deadline closes the task.
+                try? complete(response, Data())
+            }
         }
     }
 
-    private func reportStats() {
-        guard stats.tasks > 0 else { return }
-        let seconds = Date().timeIntervalSince(stats.lastReport)
-        let perTaskDequeue = stats.dequeueSeconds / Double(stats.tasks) * 1000
-        let perTaskComplete = stats.completeSeconds / Double(stats.tasks) * 1000
-        print(String(format: "pump: %d tasks in %.1fs (%.0f/s), dequeue %.2f ms + complete %.2f ms per task, max in flight %d, stuck recoveries %d",
-                     stats.tasks, seconds, Double(stats.tasks) / seconds,
-                     perTaskDequeue, perTaskComplete, stats.maxInFlight, stuckRecoveries))
-        stats = Stats()
-    }
-
-    /// completeTask plus its return code in the trace.
-    private func sendCompletion(_ response: ISCSIKitTaskResponse, dataIn: Data, seq: UInt64) throws {
-        guard let dext else { return }
+    private func complete(_ response: ISCSIKitTaskResponse, _ dataIn: Data) throws {
         do {
             try dext.completeTask(response, dataIn: dataIn)
-            trace.daemon("CompleteRC", seq: seq, task: response.taskID,
+            trace.routine("CompleteRC", seq: response.seq, task: response.taskID,
                          "rc=0x0 status=0x\(String(response.status, radix: 16)) bytes=\(response.bytesTransferred)")
         } catch {
-            var rc: kern_return_t = KERN_FAILURE
-            if case DextClientError.ioKit(_, let code) = error { rc = code }
-            trace.daemon("CompleteRC", seq: seq, task: response.taskID,
-                         "rc=0x\(String(UInt32(bitPattern: rc), radix: 16))")
-            FileHandle.standardError.write(Data("task \(response.taskID) seq \(seq) complete failed: \(error)\n".utf8))
+            trace.daemon("CompleteRC", seq: response.seq, task: response.taskID,
+                         "rc=0x\(String(error.dextCode, radix: 16))")
+            logError("task \(response.taskID) seq \(response.seq): \(error)")
             throw error
         }
     }
 
-    private func completeFailed(taskID: UInt64, targetID: UInt64, seq: UInt64) throws {
-        var response = ISCSIKitTaskResponse()
-        response.taskID = taskID
-        response.targetID = targetID
-        response.status = 0x02  // CHECK CONDITION
-        try sendCompletion(response, dataIn: Data(), seq: seq)
+    // MARK: - Trace (traceQueue)
+
+    /// False: the driver's events could not all be read.
+    private func drainTrace() -> Bool {
+        while true {
+            do {
+                let batch = try dext.readEvents(from: dextEventIndex)
+                if batch.lost > 0 {
+                    dextEventsLost += batch.lost
+                    trace.note("dext ring overwrote \(batch.lost) events (total lost \(dextEventsLost))")
+                }
+                for event in batch.events { trace.dext(event) }
+                dextEventIndex = batch.next
+                if batch.events.count < Int(ISCSIKIT_EVENT_BATCH) { return true }
+            } catch {
+                trace.note("ReadEvents failed: \(error)")
+                return false
+            }
+        }
     }
 
-    /// Completes a task with DATA PROTECT / WRITE PROTECTED sense so the OS
-    /// treats the write as rejected by a read-only medium.
-    private func completeWriteProtected(taskID: UInt64, targetID: UInt64, seq: UInt64) throws {
-        var response = ISCSIKitTaskResponse()
-        response.taskID = taskID
-        response.targetID = targetID
-        response.status = 0x02  // CHECK CONDITION
-        let sense = ReadOnlyPolicy.writeProtectedSense()
-        withUnsafeMutableBytes(of: &response.sense) { buffer in
-            let count = min(sense.count, buffer.count)
-            sense.withUnsafeBytes { buffer.copyMemory(from: UnsafeRawBufferPointer(rebasing: $0.prefix(count))) }
-            response.senseLength = UInt8(count)
-        }
-        try sendCompletion(response, dataIn: Data(), seq: seq)
+    private func reportStats() {
+        guard let now = try? dext.stats() else { return }
+        // Quiet only when nothing happened and nothing is waiting.
+        guard now.received != reported.received || now.completed != reported.completed
+                || now.pending > 0 || now.inFlight > 0 || now.busy > 0
+                || now.timerFailures != reported.timerFailures
+                || now.stuckTargets != reported.stuckTargets else { return }
+        say("tasks: \(now.received - reported.received) new, \(now.completed) completed of \(now.received), "
+              + "\(now.pending) pending, \(now.inFlight) in flight, max held \(now.maxPending), "
+              + "refused \(now.refused), expired \(now.expired), stale \(now.staleResponses)"
+              + (now.busy > 0 ? ", \(now.busy) in a kernel call" : "")
+              + (now.timerFailures > 0 ? ", TIMER FAILURES \(now.timerFailures)" : "")
+              + (now.stuckTargets > 0 ? ", TARGETS NOT REMOVED \(now.stuckTargets)" : ""))
+        reported = now
     }
 
     // MARK: - Sleep / wake
@@ -559,10 +391,10 @@ final class SessionPump: @unchecked Sendable {
         }
         powerRootPort = IORegisterForSystemPower(refcon, &notifyPort, callback, &powerNotifier)
         guard powerRootPort != 0, let notifyPort else {
-            FileHandle.standardError.write(Data("power notifications unavailable\n".utf8))
+            logError("power notifications unavailable")
             return
         }
-        IONotificationPortSetDispatchQueue(notifyPort, queue)
+        IONotificationPortSetDispatchQueue(notifyPort, dextQueue)
     }
 
     private func handlePowerMessage(_ messageType: natural_t, argument: UnsafeMutableRawPointer?) {
@@ -571,9 +403,8 @@ final class SessionPump: @unchecked Sendable {
             // Never veto sleep; acknowledge immediately or the system stalls.
             IOAllowPowerChange(powerRootPort, Int(bitPattern: argument))
         case kMessageSystemHasPoweredOn:
-            print("system woke — reconnecting \(sessions.count) session(s)")
-            for (targetID, session) in sessions {
-                reconnect(session, targetID: targetID, reason: "system woke")
+            for session in sessions.values {
+                session.queue.async { session.worker.reset("system woke") }
             }
         default:
             break
@@ -582,21 +413,92 @@ final class SessionPump: @unchecked Sendable {
 
     // MARK: - Shutdown
 
-    private func installSignalHandler() {
-        signal(SIGINT, SIG_IGN)
-        let sigint = DispatchSource.makeSignalSource(signal: SIGINT, queue: queue)
-        sigint.setEventHandler { [self] in
-            print("\nshutting down")
-            drainTrace()
-            for targetID in sessions.keys.sorted().reversed() {
-                try? dext?.unregisterTarget(targetID)
-                sessions[targetID]?.loop.stop()
-                sessions[targetID]?.initiator.disconnect()
-            }
-            exit(0)
+    private func installSignalHandlers() {
+        for number in [SIGINT, SIGTERM] {
+            signal(number, SIG_IGN)
+            let source = DispatchSource.makeSignalSource(signal: number, queue: stopQueue)
+            source.setEventHandler { [self] in shutDown() }
+            source.resume()
+            // Keep the source alive for the process lifetime.
+            _ = Unmanaged.passRetained(source)
         }
-        sigint.resume()
-        // Keep the source alive for the process lifetime.
-        _ = Unmanaged.passRetained(sigint)
+    }
+
+    /// Removing a target cuts off its I/O. If a volume cannot be unmounted,
+    /// keep serving all targets, try to restore the previous mounts and let
+    /// the next signal retry the shutdown.
+    private func shutDown() {
+        guard !stopping else { return }
+        stopping = true
+        say("shutting down")
+        if let reason = MountedDisk.prepare(targets: Set(sessions.keys)) {
+            logError("not stopping: \(reason)")
+            stopping = false
+            return
+        }
+        // The driver ends every outstanding task when removal starts. First
+        // finish dequeued commands while it can still accept their replies.
+        // If a login or dequeue is stuck, exit for a fresh daemon instead
+        // of racing the old worker against removal.
+        guard closeSessions() else { leave(kExitRestart, closed: false) }
+        for targetID in sessions.keys {
+            do { try dext.unregisterTarget(targetID) } catch { logError("target \(targetID): \(error)") }
+        }
+        // Longer than the driver itself waits for a target's tasks (30 s).
+        let end = ProcessInfo.processInfo.systemUptime + 35
+        var code: Int32 = 0
+        for targetID in sessions.keys.sorted()
+        where !waitUntil(seconds: max(0, end - ProcessInfo.processInfo.systemUptime),
+                         { try self.dext.claimTarget(targetID, identity: 0) }) {
+            logError("target \(targetID) was not removed: its disk needs this daemon, or a restart of the Mac")
+            code = kExitRestart
+        }
+        leave(code, closed: true)
+    }
+
+    /// The dext cut us off or went away. Its tasks are already failed there;
+    /// what is left is to drop the sessions, so nothing sent can still land,
+    /// and start again.
+    private func dextGone(_ error: Error) {
+        stopQueue.async { [self] in
+            guard !stopping else { return }
+            stopping = true
+            logError("the driver no longer accepts this daemon: \(error); restarting")
+            leave(kExitRestart, closed: closeSessions())
+        }
+    }
+
+    /// Every wait here is bounded: a session can be stuck logging in, and the
+    /// driver takes no other daemon until this process is gone. Exiting closes
+    /// the sockets and throws away what they had not sent.
+    private func closeSessions() -> Bool {
+        let admission = BoundedClose.Work(on: dextQueue) { [self] in acceptingTasks = false }
+        return BoundedClose.run(sessions.values.map { session in
+            BoundedClose.Work(on: session.queue) {
+                session.timer?.cancel()
+                session.worker.stop()
+            }
+        }, after: admission, within: 5)
+    }
+
+    private func leave(_ code: Int32, closed: Bool) -> Never {
+        if !closed {
+            logError("task intake or a session did not close in time")
+        }
+        let written = DispatchSemaphore(value: 0)
+        traceQueue.async { [self] in
+            // Only a complete trace gets the mark check-trace.py looks for.
+            if drainTrace(), closed { trace.note("daemon stopped") }
+            traceFileQueue.async { [self] in
+                trace.flush()
+                written.signal()
+            }
+        }
+        if written.wait(timeout: .now() + 5) == .timedOut {
+            logError("the trace could not be written in time")
+        }
+        _ = Output.flush(seconds: 2)
+        // Not exit(): it would flush stdio, and could wait for the disk again.
+        _exit(code)
     }
 }

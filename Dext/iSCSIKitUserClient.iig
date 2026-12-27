@@ -3,6 +3,8 @@
 
 #include <DriverKit/IOUserClient.iig>
 
+class iSCSIKitDext;
+
 class iSCSIKitUserClient : public IOUserClient
 {
 public:
@@ -17,6 +19,9 @@ public:
                    const IOUserClientMethodDispatch * dispatch,
                    OSObject * target,
                    void * reference) override;
+
+    kern_return_t Dispatch(iSCSIKitDext * controller, uint64_t selector,
+                           IOUserClientMethodArguments * arguments) LOCALONLY;
 
     // Called by the controller when a task lands in the queue. Returns false
     // when the notification could not be sent (no callback registered).

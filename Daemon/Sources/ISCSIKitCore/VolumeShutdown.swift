@@ -1,0 +1,105 @@
+import Foundation
+
+/// Coordinates a shutdown across all disks. The registry and diskutil live
+/// in the daemon. The time budget and rollback policy are testable here.
+public enum VolumeShutdown {
+    public struct Media: Equatable {
+        public let disk: String
+        public let name: String
+        public let id: UInt64
+        public let mountPoint: String?
+        public let readOnly: Bool
+        public let openLeaf: Bool
+
+        public init(disk: String, name: String, id: UInt64, mountPoint: String? = nil,
+                    readOnly: Bool = false, openLeaf: Bool = false) {
+            self.disk = disk
+            self.name = name
+            self.id = id
+            self.mountPoint = mountPoint
+            self.readOnly = readOnly
+            self.openLeaf = openLeaf
+        }
+    }
+
+    /// Returns nil only when removal can proceed. Keep time for the driver's
+    /// removal wait (35 s), closing sessions and flushing the final trace.
+    public static func prepare(
+        snapshot: () throws -> [Media],
+        unmount: (String, TimeInterval) -> String?,
+        restore: (Media, TimeInterval) -> String?,
+        now: () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
+    ) -> String? {
+        let deadline = now() + 90
+        var attempted = [Media]()
+        var failures = [String]()
+        do {
+            let initial = try snapshot()
+            let mounted = initial.filter { $0.mountPoint != nil }
+            if let busy = initial.first(where: { $0.openLeaf && $0.mountPoint == nil }) {
+                return "\(busy.name) is in use"
+            }
+            for disk in Set(mounted.map(\.disk)).sorted() {
+                let volumes = mounted.filter { $0.disk == disk }
+                // unmountDisk affects even a volume that was mounted between
+                // snapshots. Refuse a changed set before touching this disk.
+                let current = try snapshot().filter {
+                    $0.disk == disk && ($0.mountPoint != nil || $0.openLeaf)
+                }
+                guard current.count == volumes.count, volumes.allSatisfy(current.contains) else {
+                    failures.append("\(disk) changed before unmount")
+                    break
+                }
+                let remaining = min(60, deadline - now())
+                guard remaining > 0 else {
+                    failures.append("unmount deadline reached")
+                    break
+                }
+                attempted += volumes
+                if let reason = unmount(disk, remaining) {
+                    failures.append("\(disk) could not be unmounted: \(reason)")
+                    break
+                }
+            }
+            if failures.isEmpty {
+                if let busy = try snapshot().first(where: { $0.mountPoint != nil || $0.openLeaf }) {
+                    failures.append("\(busy.name) is still in use")
+                } else {
+                    return nil
+                }
+            }
+        } catch {
+            failures.append("cannot verify mounted volumes: \(error)")
+        }
+
+        // A whole-disk unmount may succeed for only some volumes. Never
+        // mount a previously unmounted volume, or a reused BSD device name.
+        let rollbackDeadline = now() + 20
+        for volume in attempted.reversed() {
+            do {
+                guard let current = try snapshot().first(where: {
+                    $0.id == volume.id && $0.name == volume.name && $0.disk == volume.disk
+                }) else {
+                    failures.append("\(volume.name) changed, skipping remount")
+                    continue
+                }
+                guard current.mountPoint == nil else { continue }
+                guard !current.openLeaf else {
+                    failures.append("\(volume.name) is in use, skipping remount")
+                    continue
+                }
+                let remaining = rollbackDeadline - now()
+                guard remaining > 0 else {
+                    failures.append("remount deadline reached")
+                    break
+                }
+                if let reason = restore(volume, remaining) {
+                    failures.append("\(volume.name) stays unmounted: \(reason)")
+                }
+            } catch {
+                failures.append("cannot verify \(volume.name) before remount: \(error)")
+            }
+        }
+        return failures.joined(separator: ". ")
+    }
+}

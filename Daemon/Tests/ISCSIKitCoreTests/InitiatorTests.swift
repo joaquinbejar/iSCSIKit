@@ -6,6 +6,23 @@ final class InitiatorTests: XCTestCase {
         _ = try Initiator()
     }
 
+    func testIncompleteIdentityPagesAreErrors() throws {
+        let unit: [UInt8] = [1, 3, 0, 2, 0xAA, 0xBB], port: [UInt8] = [1, 0x13, 0, 1, 0xCC]
+        let page = Data([0, 0x83, 0, 11] + unit + port)
+        XCTAssertEqual(try Initiator.logicalUnitDesignators(page), Data(unit))
+        XCTAssertEqual(try Initiator.logicalUnitDesignators(Data([0, 0x83, 0, 0])), Data())
+        for length in 0..<page.count {
+            XCTAssertThrowsError(try Initiator.logicalUnitDesignators(page.prefix(length)), "\(length) bytes")
+        }
+        XCTAssertThrowsError(try Initiator.logicalUnitDesignators(Data([0, 0x80, 0, 11] + unit + port)))
+        // The lengths of the page and of its designators do not agree.
+        XCTAssertThrowsError(try Initiator.logicalUnitDesignators(Data([0, 0x83, 0, 5] + unit.prefix(5))))
+        XCTAssertThrowsError(try Initiator.logicalUnitDesignators(Data([0, 0x83, 0, 8] + unit + [1, 3])))
+        XCTAssertEqual(try Initiator.vitalProductDataLength(Data([0, 0x83, 1, 0]), page: 0x83), 260)
+        XCTAssertThrowsError(try Initiator.vitalProductDataLength(Data(count: 255), page: 0x83))
+        XCTAssertThrowsError(try Initiator.vitalProductDataLength(Data([0, 0x83]), page: 0x83))
+    }
+
     func testCapacityMath() {
         let capacity = TargetCapacity(blocks: 1024, blockSize: 512)
         XCTAssertEqual(capacity.bytes, 524_288)

@@ -1,4 +1,5 @@
 import CLibISCSI
+import CryptoKit
 import Foundation
 
 public enum ISCSIError: Error, CustomStringConvertible {
@@ -152,10 +153,43 @@ public final class Initiator {
         try connect(portal: url.portal, target: url.target, lun: url.lun, chap: url.chap)
     }
 
-    /// Tears down the TCP session and logs in again. Used after network
-    /// errors and system wake.
-    public func reconnect() throws {
-        try check(iscsi_force_reconnect_sync(context))
+    /// Prepares a session for `SessionWorker`: a fixed ISID, so that logging in
+    /// again makes the target drop the previous session and everything it still
+    /// had queued, and no reconnect behind our back (libiscsi's own one sends
+    /// pending writes again). Call before `connect`.
+    public func prepareManagedSession(isid: UInt32, loginTimeout: Int32) throws {
+        try check(iscsi_set_isid_random(context, isid & 0xFF_FFFF, 0))
+        iscsi_set_noautoreconnect(context, 1)
+        try check(iscsi_set_timeout(context, loginTimeout))
+    }
+
+    /// Commands get no libiscsi timeout: the worker owns their deadlines.
+    public func disableTimeout() throws {
+        try check(iscsi_set_timeout(context, 0))
+    }
+
+    /// Pings the target. Returns how many pings are still unanswered. While
+    /// earlier output is still queued a ping would only wait behind it and
+    /// count as unanswered by a healthy target; the commands' own deadlines
+    /// watch the session then.
+    public func ping() throws -> Int {
+        guard iscsi_out_queue_length(context) == 0 else { return 0 }
+        try check(iscsi_nop_out_async(context, nil, nil, 0, nil))
+        return Int(iscsi_get_nops_in_flight(context))
+    }
+
+    /// LOGICAL UNIT RESET: when it is confirmed, no command received before it,
+    /// on any session, is left to run. Throws unless it is: a target that will
+    /// not confirm it must not be written to.
+    public func endEarlierCommands(lun: Int32) throws {
+        guard iscsi_task_mgmt_lun_reset_sync(context, UInt32(lun)) == 0 else {
+            throw ISCSIError.libiscsi("the target did not confirm the end of earlier commands: \(lastError())")
+        }
+        // The reset is announced to us too, as a unit attention.
+        for _ in 0..<5 {
+            let ready = try execute(lun: lun, cdb: Data(count: 6), direction: .none, transferLength: 0)
+            guard ready.status == 0x02, ready.sense.count > 2, ready.sense[2] & 0x0F == 0x06 else { return }
+        }
     }
 
     public func disconnect() {
@@ -197,6 +231,69 @@ public final class Initiator {
         return "\(vendor.trimmingCharacters(in: .whitespaces)) \(product.trimmingCharacters(in: .whitespaces))"
     }
 
+    /// Fingerprint of the LUN behind the URL: its address, what it says it is,
+    /// and its size. A LUN replaced or resized under the same address gets
+    /// another one. Never 0.
+    public func identity(of url: TargetURL, capacity: TargetCapacity) throws -> UInt64 {
+        var data = Data("\(url.target)\n\(url.lun)\n\(capacity.blocks)\n\(capacity.blockSize)\n".utf8)
+        if let page = try vitalProductData(lun: url.lun, page: 0x83) {
+            data += try Self.logicalUnitDesignators(page)
+        }
+        if let page = try vitalProductData(lun: url.lun, page: 0x80) { data += page.dropFirst(4) }
+        return SHA256.hash(data: data).prefix(8).reduce(0) { $0 << 8 | UInt64($1) } | 1
+    }
+
+    /// nil when the target says it does not have the page. Anything else that is
+    /// not the whole page throws: taking it for an answer would give the LUN a
+    /// wrong identity.
+    private func vitalProductData(lun: Int32, page: UInt8) throws -> Data? {
+        var allocation = 255
+        while true {
+            let cdb = Data([0x12, 1, page, UInt8(allocation >> 8), UInt8(allocation & 0xFF), 0])
+            let result = try execute(lun: lun, cdb: cdb, direction: .read,
+                                     transferLength: UInt32(allocation))
+            if result.status == 0x02, result.sense.count > 2, result.sense[2] & 0x0F == 0x05 { return nil }
+            guard result.status == 0 else {
+                throw ISCSIError.libiscsi("INQUIRY page 0x\(String(page, radix: 16)): status \(result.status)")
+            }
+            let length = try Self.vitalProductDataLength(result.dataIn, page: page)
+            if result.dataIn.count >= length { return result.dataIn.prefix(length) }
+            guard length > allocation, length <= 0xFFFF else {
+                throw ISCSIError.libiscsi("INQUIRY page 0x\(String(page, radix: 16)): "
+                                          + "\(result.dataIn.count) of \(length) bytes")
+            }
+            allocation = length
+        }
+    }
+
+    /// Length of the whole page, header included, as its header states it.
+    static func vitalProductDataLength(_ data: Data, page: UInt8) throws -> Int {
+        let header = [UInt8](data.prefix(4))
+        guard header.count == 4, header[1] == page else {
+            throw ISCSIError.libiscsi("INQUIRY page 0x\(String(page, radix: 16)): not that page")
+        }
+        return 4 + (Int(header[2]) << 8 | Int(header[3]))
+    }
+
+    /// The designators of page 0x83 that name the logical unit. The others name
+    /// the port, and change with the path.
+    static func logicalUnitDesignators(_ page: Data) throws -> Data {
+        let bytes = [UInt8](page)
+        guard try bytes.count == vitalProductDataLength(page, page: 0x83) else {
+            throw ISCSIError.libiscsi("INQUIRY page 0x83 is incomplete")
+        }
+        var found = Data(), at = 4
+        while at < bytes.count {
+            guard at + 4 <= bytes.count, at + 4 + Int(bytes[at + 3]) <= bytes.count else {
+                throw ISCSIError.libiscsi("INQUIRY page 0x83: a designator is cut short")
+            }
+            let next = at + 4 + Int(bytes[at + 3])
+            if bytes[at + 1] & 0x30 == 0 { found += bytes[at..<next] }
+            at = next
+        }
+        return found
+    }
+
     // MARK: - Raw CDB passthrough
 
     public enum TransferDirection: Sendable {
@@ -217,6 +314,13 @@ public final class Initiator {
         public let sense: Data
         /// Bytes the target reported it did not transfer (underflow residual).
         public let residual: Int
+
+        public init(status: UInt8, dataIn: Data, sense: Data, residual: Int) {
+            self.status = status
+            self.dataIn = dataIn
+            self.sense = sense
+            self.residual = residual
+        }
     }
 
     /// Executes an arbitrary CDB against the logged-in session. This is the
@@ -242,10 +346,10 @@ public final class Initiator {
         return try Self.makeResult(task: task, status: task.pointee.status, direction: direction)
     }
 
-    /// Turns a finished libiscsi task into a RawResult, or throws when the
-    /// status is a transport sentinel rather than a SCSI status.
-    private static func makeResult(task: UnsafeMutablePointer<scsi_task>, status rawStatus: Int32,
-                                   direction: TransferDirection) throws -> RawResult {
+    /// Turns a finished libiscsi task into a RawResult. A failed transfer
+    /// must reach the session worker before it returns status to the driver.
+    static func makeResult(task: UnsafeMutablePointer<scsi_task>, status rawStatus: Int32,
+                           direction: TransferDirection) throws -> RawResult {
         // libiscsi task status is a full Int32: SCSI status bytes (0x00 GOOD,
         // 0x02 CHECK CONDITION, …) fit a byte, but the transport sentinels
         // CANCELLED/ERROR/TIMEOUT are large values (>= 0x0f000000). Truncating
@@ -257,8 +361,32 @@ public final class Initiator {
         }
         let status = UInt8(rawStatus)
 
+        // READ and WRITE specify an exact number of blocks. An allocation
+        // length on e.g. INQUIRY is only an upper bound. Let the usual
+        // session recovery handle an incomplete block transfer, including
+        // a write whose result is uncertain. Never copy a partial block.
+        if status == UInt8(SCSI_STATUS_GOOD.rawValue) {
+            switch task.pointee.cdb.0 {
+            case 0x08, 0x0a, 0x28, 0x2a, 0xa8, 0xaa, 0x88, 0x8a:
+                let expected = task.pointee.expxferlen
+                guard task.pointee.residual_status == SCSI_RESIDUAL_NO_RESIDUAL else {
+                    throw ISCSIError.libiscsi("GOOD block command with residual \(task.pointee.residual) of \(expected) bytes")
+                }
+                if direction == .read {
+                    let input = task.pointee.datain
+                    guard input.size == expected, expected == 0 || input.data != nil else {
+                        throw ISCSIError.libiscsi("incomplete block read: \(input.size) of \(expected) bytes")
+                    }
+                }
+            default:
+                break
+            }
+        }
+
+        // On CHECK CONDITION libiscsi stores the raw sense in `datain`; only a
+        // GOOD read carries data there.
         var dataIn = Data()
-        if direction == .read, task.pointee.datain.size > 0, let base = task.pointee.datain.data {
+        if direction == .read, status == UInt8(SCSI_STATUS_GOOD.rawValue), task.pointee.datain.size > 0, let base = task.pointee.datain.data {
             dataIn = Data(bytes: base, count: Int(task.pointee.datain.size))
         }
 
@@ -337,7 +465,7 @@ public final class Initiator {
         let pending = PendingCommand(task: task, direction: direction, completion: completion)
         if direction == .write, let dataOut, !dataOut.isEmpty {
             let bytes = UnsafeMutablePointer<UInt8>.allocate(capacity: dataOut.count)
-            dataOut.copyBytes(to: UnsafeMutableBufferPointer(start: bytes, count: dataOut.count))
+            _ = dataOut.copyBytes(to: UnsafeMutableBufferPointer(start: bytes, count: dataOut.count))
             let payload = UnsafeMutablePointer<iscsi_data>.allocate(capacity: 1)
             payload.initialize(to: iscsi_data(size: dataOut.count, data: bytes))
             pending.bytes = bytes

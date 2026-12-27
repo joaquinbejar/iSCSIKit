@@ -1,0 +1,318 @@
+import Foundation
+import XCTest
+@testable import ISCSIKitCore
+
+/// The worker over real libiscsi, against Tests/fake-target on 127.0.0.1.
+final class LiveSessionTests: XCTestCase, @unchecked Sendable {
+    private var target: Process!
+    private var worker: SessionWorker!
+    private let queue = DispatchQueue(label: "session")
+    private var timer: DispatchSourceTimer!
+    private let lock = NSLock()
+    private var log: [String] = []
+    private var outcomes: [UInt64: [CommandOutcome]] = [:]
+    private var seq: UInt64 = 0
+
+    override func setUpWithError() throws { try launch() }
+
+    private func launch(_ arguments: [String] = [], writable: Bool = true) throws {
+        let script = URL(fileURLWithPath: #filePath)
+            .appendingPathComponent("../../../../Tests/fake-target/fake_target.py").standardized
+        target = Process()
+        target.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+        target.arguments = [script.path] + arguments
+        let pipe = Pipe()
+        target.standardOutput = pipe
+        pipe.fileHandleForReading.readabilityHandler = { [weak self] handle in
+            let text = String(decoding: handle.availableData, as: UTF8.self)
+            self?.lock.withLock { self?.log += text.split(separator: "\n").map(String.init) }
+        }
+        try target.run()
+        XCTAssertTrue(wait { self.events("port").count == 1 })
+        let url = Initiator.TargetURL(portal: "127.0.0.1:\(events("port")[0])", target: "iqn.test:t",
+                                      lun: 0, chap: nil, targetChap: nil)
+        let queue = queue
+        worker = SessionWorker(
+            makeTransport: { LibiscsiTransport(url: url, queue: queue, endEarlierCommands: writable) },
+            runLater: { queue.async(execute: $0) },
+            now: { clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1_000_000 },
+            report: { [weak self] command, outcome in
+                self?.lock.withLock { self?.outcomes[command.seq, default: []].append(outcome) }
+            })
+        try queue.sync { try worker.start() }
+        timer = DispatchSource.makeTimerSource(queue: queue)
+        timer.schedule(deadline: .now(), repeating: 0.2)
+        timer.setEventHandler { [weak self] in self?.worker.tick() }
+        timer.resume()
+    }
+
+    func testIdentityFollowsTheLUNAndNotJustItsAddress() throws {
+        let url = Initiator.TargetURL(portal: "127.0.0.1:\(events("port")[0])", target: "iqn.test:t",
+                                      lun: 0, chap: nil, targetChap: nil)
+        let initiator = try Initiator()
+        try initiator.connect(to: url)
+        let capacity = try initiator.readCapacity(lun: 0)
+        let identity = try initiator.identity(of: url, capacity: capacity)
+        XCTAssertNotEqual(identity, 0)
+        XCTAssertEqual(identity, try initiator.identity(of: url, capacity: capacity))
+        let grown = TargetCapacity(blocks: capacity.blocks + 1, blockSize: capacity.blockSize)
+        XCTAssertNotEqual(identity, try initiator.identity(of: url, capacity: grown))
+        initiator.disconnect()
+    }
+
+    private func forget() {
+        lock.withLock {
+            log = []
+            outcomes = [:]
+        }
+    }
+
+    override func tearDown() {
+        timer?.cancel()
+        queue.sync { worker?.stop() }
+        if target.isRunning { target.terminate() }
+    }
+
+    private func wait(_ seconds: Double = 15, _ condition: () -> Bool) -> Bool {
+        let end = Date().addingTimeInterval(seconds)
+        while Date() < end {
+            if condition() { return true }
+            usleep(10_000)
+        }
+        return false
+    }
+
+    private func events(_ kind: String) -> [String] {
+        lock.withLock { log.filter { $0.hasPrefix(kind + " ") }.map { String($0.dropFirst(kind.count + 1)) } }
+    }
+
+    @discardableResult
+    private func submit(lba: UInt64, write: UInt8? = nil, blocks: UInt32 = 32, timeout: UInt64 = 30_000,
+                        payload: Data? = nil) -> UInt64 {
+        seq += 1
+        let reading = write == nil && payload == nil
+        var cdb = Data([reading ? 0x88 : 0x8A, 0])
+        withUnsafeBytes(of: lba.bigEndian) { cdb.append(contentsOf: $0) }
+        withUnsafeBytes(of: blocks.bigEndian) { cdb.append(contentsOf: $0) }
+        cdb.append(contentsOf: [0, 0])
+        let length = blocks * 512
+        let command = SCSICommand(
+            seq: seq, taskID: seq, targetID: 0, clientEpoch: 1, cdb: cdb,
+            direction: reading ? .read : .write, transferLength: length,
+            payload: payload ?? write.map { Data(repeating: $0, count: Int(length)) } ?? Data(),
+            deadline: clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1_000_000 + timeout)
+        queue.async { self.worker.submit(command) }
+        return seq
+    }
+
+    private func outcome(_ seq: UInt64, _ seconds: Double = 15) -> CommandOutcome? {
+        _ = wait(seconds) { self.lock.withLock { self.outcomes[seq] != nil } }
+        return lock.withLock { outcomes[seq]?.count == 1 ? outcomes[seq]?[0] : nil }
+    }
+
+    private func assertData(_ seq: UInt64, _ byte: UInt8, line: UInt = #line) {
+        guard case .answered(let r)? = outcome(seq) else { return XCTFail("no answer", line: line) }
+        XCTAssertEqual(r.status, 0, line: line)
+        XCTAssertEqual(r.dataIn, Data(repeating: byte, count: 32 * 512), line: line)
+    }
+
+    private func assertFailed(_ seq: UInt64, line: UInt = #line) {
+        guard case .transportFailure? = outcome(seq) else { return XCTFail("not failed once", line: line) }
+    }
+
+    func testInterleavedMultiBurstTransfers() {
+        // Different data in every block catches a truncated or repeated burst.
+        let patterns = [0, 2048].map { start in
+            var data = Data()
+            for block in start..<(start + 2048) {
+                data.append(Data(repeating: UInt8(block % 251), count: 512))
+            }
+            return data
+        }
+        let writes = patterns.indices.map { submit(lba: UInt64($0 * 2048), blocks: 2048, payload: patterns[$0]) }
+        for s in writes {
+            guard case .answered(let r)? = outcome(s) else { return XCTFail("write \(s)") }
+            XCTAssertEqual(r.status, 0)
+            XCTAssertEqual(r.residual, 0)
+        }
+        let reads = patterns.indices.map { submit(lba: UInt64($0 * 2048), blocks: 2048) }
+        for (index, s) in reads.enumerated() {
+            guard case .answered(let r)? = outcome(s) else { return XCTFail("read \(s)") }
+            XCTAssertEqual(r.status, 0)
+            XCTAssertEqual(r.residual, 0)
+            XCTAssertEqual(r.dataIn, patterns[index])
+        }
+        XCTAssertEqual(events("login").count, 1)
+    }
+
+    func testShortBlockReadFailsOnce() {
+        assertFailed(submit(lba: 1005, blocks: 2048))
+        assertData(submit(lba: 1005), 0)
+        XCTAssertEqual(events("read"), ["1005", "1005"])
+    }
+
+    func testShortBlockWriteFailsWithoutReplay() {
+        assertFailed(submit(lba: 1005, write: 7, blocks: 2048))
+        guard case .answered(let r)? = outcome(submit(lba: 1005, blocks: 2048)) else {
+            return XCTFail("no read after short write")
+        }
+        XCTAssertEqual(r.status, 0)
+        XCTAssertEqual(r.dataIn, Data(repeating: 7, count: 2047 * 512) + Data(count: 512))
+        XCTAssertEqual(events("write"), ["1005"])
+    }
+
+    func testParallelWritesAndReads() {
+        let writes = (0..<30).map { submit(lba: UInt64($0) * 32, write: UInt8($0 + 1)) }
+        for s in writes {
+            guard case .answered(let r)? = outcome(s) else { return XCTFail("write \(s)") }
+            XCTAssertEqual(r.residual, 0)
+        }
+        let reads = (0..<30).map { submit(lba: UInt64($0) * 32) }
+        for (i, s) in reads.enumerated() { assertData(s, UInt8(i + 1)) }
+        XCTAssertEqual(events("login").count, 1)
+    }
+
+    func testDroppedConnection() {
+        let lost = submit(lba: 1000, write: 7)
+        assertFailed(lost)
+        assertData(submit(lba: 1000), 0)  // the write was not sent again
+        XCTAssertEqual(events("write"), ["1000"])
+        XCTAssertEqual(events("login").count, 2)
+        XCTAssertEqual(Set(events("login")).count, 1, "the ISID must not change")
+    }
+
+    func testExecutedButUnansweredWriteIsNotRepeated() {
+        assertFailed(submit(lba: 1003, write: 9))
+        assertData(submit(lba: 1003), 9)
+        XCTAssertEqual(events("write"), ["1003"])
+    }
+
+    private func overwriteASlowWrite() -> UInt64 {
+        guard case .timedOut(sent: true)? = outcome(submit(lba: 1004, write: 1, timeout: 500)) else {
+            XCTFail("not timed out")
+            return 0
+        }
+        guard case .answered(let r)? = outcome(submit(lba: 1004, write: 2)), r.status == 0 else {
+            XCTFail("not rewritten")
+            return 0
+        }
+        XCTAssertTrue(wait { self.events("executed").count + self.events("aborted").count == 1 })
+        return submit(lba: 1004)
+    }
+
+    /// The target still has a write we gave up on. Its retry must be the last word.
+    func testAnEarlierWriteNeverLandsOnTopOfItsRetry() {
+        assertData(overwriteASlowWrite(), 2)
+        XCTAssertEqual(events("aborted"), ["1004"])
+    }
+
+    /// The same without the reset: this is what it prevents on a target that
+    /// does not end the commands of a replaced session.
+    func testWithoutTheResetItWouldLand() throws {
+        tearDown()
+        forget()
+        try launch(writable: false)
+        assertData(overwriteASlowWrite(), 1)
+    }
+
+    func testTargetThatRefusesTheResetIsNotWritten() throws {
+        tearDown()
+        forget()
+        XCTAssertThrowsError(try launch(["--refuse-reset"]))
+        XCTAssertEqual(events("write"), [])
+    }
+
+    /// What the socket had not sent yet is discarded, not delivered later.
+    func testAbortDiscardsUnsentOutput() throws {
+        var pair: [Int32] = [socket(AF_INET, SOCK_STREAM, 0), socket(AF_INET, SOCK_STREAM, 0)]
+        // A nonblocking write can return EAGAIN after the peer has already
+        // received everything. Keep its window smaller than our send buffer.
+        var window: Int32 = 8192, sendBuffer: Int32 = 262144
+        var optionSize = socklen_t(MemoryLayout<Int32>.size)
+        XCTAssertEqual(setsockopt(pair[0], SOL_SOCKET, SO_RCVBUF, &window, optionSize), 0)
+        XCTAssertEqual(setsockopt(pair[1], SOL_SOCKET, SO_SNDBUF, &sendBuffer, optionSize), 0)
+        var address = sockaddr_in()
+        address.sin_family = sa_family_t(AF_INET)
+        address.sin_addr.s_addr = UInt32(0x7F00_0001).bigEndian
+        var size = socklen_t(MemoryLayout<sockaddr_in>.size)
+        withUnsafeMutablePointer(to: &address) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                XCTAssertEqual(Darwin.bind(pair[0], $0, size), 0)
+                XCTAssertEqual(listen(pair[0], 1), 0)
+                XCTAssertEqual(getsockname(pair[0], $0, &size), 0)
+                XCTAssertEqual(Darwin.connect(pair[1], $0, size), 0)
+            }
+        }
+        let peer = accept(pair[0], nil, nil)
+        pair.append(peer)
+        let copy = dup(pair[1])
+        defer { (pair + [copy]).forEach { Darwin.close($0) } }
+        try LibiscsiTransport.discardOutputOnClose(pair[1])
+        XCTAssertEqual(fcntl(pair[1], F_SETFL, O_NONBLOCK), 0)
+        let chunk = [UInt8](repeating: 1, count: 65_536)
+        var queued = 0
+        while case let n = Darwin.write(pair[1], chunk, chunk.count), n > 0 { queued += n }
+        let writeError = errno
+        XCTAssertEqual(writeError, EAGAIN)
+        var outstanding: Int32 = 0
+        XCTAssertEqual(getsockopt(pair[1], SOL_SOCKET, SO_NWRITE, &outstanding, &optionSize), 0)
+        XCTAssertTrue(outstanding > window, "no unsent data to discard")
+        LibiscsiTransport.abort(pair[1])  // `copy` is still open
+        var received = 0, last = 0
+        var buffer = [UInt8](repeating: 0, count: 65_536)
+        repeat {
+            last = Darwin.read(peer, &buffer, buffer.count)
+            received += max(last, 0)
+        } while last > 0
+        let readError = errno
+        XCTAssertEqual(last, -1, "closed in order, so everything was delivered")
+        XCTAssertEqual(readError, ECONNRESET)
+        XCTAssertLessThan(received, queued)
+    }
+
+    func testUnansweredCommand() {
+        let start = Date()
+        guard case .timedOut(sent: true)? = outcome(submit(lba: 1001, timeout: 1000)) else { return XCTFail("not timed out") }
+        XCTAssertLessThan(Date().timeIntervalSince(start), 5)
+        assertData(submit(lba: 1001), 0)
+    }
+
+    /// With the disk unmounted, the kernel can still poll it. The daemon
+    /// must return a pending TEST UNIT READY before removing that target.
+    func testStopReturnsLostIOAndQueuedReadyProbeBeforeRemoval() {
+        let lost = submit(lba: 1001, timeout: 60_000)
+        XCTAssertTrue(wait { self.events("read").contains("1001") })
+        target.terminate()
+        XCTAssertTrue(wait { !self.target.isRunning && self.queue.sync { !self.worker.isConnected } })
+        let probe = SCSICommand(seq: lost + 1, taskID: lost + 1, targetID: 0, clientEpoch: 1,
+                                cdb: Data(count: 6), direction: .none, transferLength: 0,
+                                payload: Data(), deadline: clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1_000_000 + 60_000)
+        let intake = DispatchQueue(label: "intake")
+        intake.async { self.queue.async { self.worker.submit(probe) } }
+        let close = BoundedClose.Work(on: queue) {
+            self.timer.cancel()
+            self.worker.stop()
+        }
+        XCTAssertTrue(BoundedClose.run([close], after: .init(on: intake) {}, within: 5))
+        for id in [lost, probe.seq] {
+            let results = lock.withLock { outcomes[id, default: []] }
+            XCTAssertEqual(results.count, 1)
+            guard case .transportFailure? = results.first else { return XCTFail("missing close for \(id)") }
+        }
+    }
+
+    func testSilentPeerIsNoticedByPings() {
+        assertFailed(submit(lba: 1002, timeout: 60_000))
+        assertData(submit(lba: 1002), 0)
+    }
+
+    func testRepeatedResetsUnderLoad() {
+        var all: [UInt64] = []
+        for round in 0..<20 {
+            all += (0..<16).map { submit(lba: UInt64($0) * 32, write: UInt8(round)) }
+            if round % 3 == 0 { queue.async { self.worker.reset("test") } }
+        }
+        for s in all { XCTAssertNotNil(outcome(s), "seq \(s) not reported exactly once") }
+        XCTAssertEqual(Set(events("login")).count, 1)
+    }
+}

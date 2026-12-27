@@ -2,7 +2,12 @@
 
 > Reported to Apple as Feedback **FB24799838** (2026-09-16).
 
-Status: OPEN PROBLEM, updated 2026-09-18. Reads work end to end. One raw
+**Update for macOS 27.3.1.** Build 44 passed repeated APFS format, mount
+and data verification tests with software I/O on an in-memory target.
+See [the validation record](VALIDATION-44.md). The observations below
+apply to the older macOS 26 controller path.
+
+Status on 2026-09-18. Reads work end to end. One raw
 write to `/dev/rdiskN` delivered nonzero payload, but all 60 measured writes
 from `diskutil eraseDisk` arrived zero-filled. Formatting remains blocked.
 Experiment 10 supersedes the earlier conclusion that every write fails.

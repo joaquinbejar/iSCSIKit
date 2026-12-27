@@ -21,6 +21,7 @@ import ISCSIKitCore
 // LIBISCSI_CHAP_PASSWORD environment variables).
 
 func fail(_ message: String) -> Never {
+    _ = Output.flush(seconds: 2)
     FileHandle.standardError.write(Data((message + "\n").utf8))
     exit(1)
 }
@@ -30,7 +31,7 @@ func fail(_ message: String) -> Never {
 setvbuf(stdout, nil, _IOLBF, 0)
 
 let arguments = CommandLine.arguments
-guard arguments.count >= 3 else {
+guard arguments.count >= 3 || arguments.last == "retire-driver" else {
     fail("""
     usage:
       iscsikitd discover <portal>
@@ -39,6 +40,7 @@ guard arguments.count >= 3 else {
       iscsikitd readback <iscsi-url> --lba N [--blocks M]           (sha256 of a region, no dext)
       iscsikitd bench <iscsi-url> [--mib N] [--write --lba START]   (transport-level throughput)
       iscsikitd serve <iscsi-url> [<iscsi-url>...]
+      iscsikitd retire-driver           (stop an outdated driver; refused while it has disks)
       iscsikitd serve --config [path]   (default: ~/Library/Application Support/iSCSIKit/targets.json)
 
     iscsi-url: iscsi://[user[%pass]@]host[:port]/target-iqn/lun
@@ -230,6 +232,8 @@ do {
                 print("  verified \(ops * ioSize / 1_048_576) MiB (\(ops) x \(ioSize / 1024)K) read back, all match")
             }
         }
+    case "retire-driver":
+        try DextClient(queue: .main, anyVersion: true).retire()
     case "serve":
         let entries: [DaemonConfig.TargetEntry]
         var allowWrites = false

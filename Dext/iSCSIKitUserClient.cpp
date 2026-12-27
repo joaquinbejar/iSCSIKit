@@ -13,9 +13,38 @@
 #define LOG(fmt, ...) os_log(OS_LOG_DEFAULT, "iSCSIKitUserClient: " fmt, ##__VA_ARGS__)
 
 struct iSCSIKitUserClient_IVars {
-    iSCSIKitDext * controller;      // provider, not retained
+    iSCSIKitDext * controller;      // provider, not retained; null once stopped
+    IOLock * lock;                  // guards controller and pendingCallback
     OSAction * pendingCallback;     // retained
+    uint64_t epoch;                 // this client's epoch in the controller
+    bool helloDone;                 // protocol version agreed
 };
+
+// The controller, retained, or nullptr once stopped. Stop runs on another queue
+// than the external methods.
+static iSCSIKitDext * copyController(iSCSIKitUserClient_IVars * v)
+{
+    IOLockLock(v->lock);
+    iSCSIKitDext * controller = v->controller;
+    if (controller) {
+        controller->retain();
+    }
+    IOLockUnlock(v->lock);
+    return controller;
+}
+
+// Replaces the callback (nullptr clears it), releasing the old one unlocked.
+static void setCallback(iSCSIKitUserClient_IVars * v, OSAction * callback)
+{
+    if (callback) {
+        callback->retain();
+    }
+    IOLockLock(v->lock);
+    OSAction * old = v->pendingCallback;
+    v->pendingCallback = callback;
+    IOLockUnlock(v->lock);
+    OSSafeReleaseNULL(old);
+}
 
 bool iSCSIKitUserClient::init()
 {
@@ -23,13 +52,20 @@ bool iSCSIKitUserClient::init()
         return false;
     }
     ivars = IONewZero(iSCSIKitUserClient_IVars, 1);
-    return ivars != nullptr;
+    if (!ivars) {
+        return false;
+    }
+    ivars->lock = IOLockAlloc();
+    return ivars->lock != nullptr;
 }
 
 void iSCSIKitUserClient::free()
 {
     if (ivars) {
         OSSafeReleaseNULL(ivars->pendingCallback);
+        if (ivars->lock) {
+            IOLockFree(ivars->lock);
+        }
         IOSafeDeleteNULL(ivars, iSCSIKitUserClient_IVars, 1);
     }
     super::free();
@@ -61,7 +97,8 @@ kern_return_t IMPL(iSCSIKitUserClient, Start)
     if (!ivars->controller) {
         return kIOReturnBadArgument;
     }
-    if (!ivars->controller->DaemonSetUserClient(this)) {
+    ivars->epoch = ivars->controller->DaemonConnect(this);
+    if (ivars->epoch == 0) {
         // Another daemon already owns the controller; refuse this client.
         LOG("rejected: controller already has a client");
         ivars->controller = nullptr;
@@ -74,27 +111,31 @@ kern_return_t IMPL(iSCSIKitUserClient, Start)
 kern_return_t IMPL(iSCSIKitUserClient, Stop)
 {
     LOG("daemon disconnected");
-    if (ivars->controller) {
-        ivars->controller->DaemonSetUserClient(nullptr);
-        ivars->controller = nullptr;
+    IOLockLock(ivars->lock);
+    iSCSIKitDext * controller = ivars->controller;
+    ivars->controller = nullptr;
+    IOLockUnlock(ivars->lock);
+    if (controller) {
+        controller->DaemonDisconnect(this, ivars->epoch);
     }
-    OSSafeReleaseNULL(ivars->pendingCallback);
+    setCallback(ivars, nullptr);
     return Stop(provider, SUPERDISPATCH);
 }
 
 bool iSCSIKitUserClient::NotifyTaskPending(uint64_t taskID, uint64_t seq)
 {
     // Runs on the controller's queue while RegisterCallback runs on the
-    // external-method queue: take a reference so a concurrent re-register
-    // cannot free the action under us.
+    // external-method queue: hold our own reference across the call.
+    IOLockLock(ivars->lock);
     OSAction * callback = ivars->pendingCallback;
+    if (callback) {
+        callback->retain();
+    }
+    IOLockUnlock(ivars->lock);
     if (!callback) {
-        // No notification: the controller fails the task (seq-matched) so
-        // it never stays pending unseen.
-        LOG("task %llu pending but no callback registered (notification dropped)", taskID);
+        LOG("task %llu pending but no callback registered", taskID);
         return false;
     }
-    callback->retain();
     uint64_t asyncData[2] = { taskID, seq };
     // AsyncCompletion returns void: a mach send failure in the kernel
     // (sendAsyncResult64) is invisible here, so it cannot be counted.
@@ -113,8 +154,35 @@ kern_return_t iSCSIKitUserClient::ExternalMethod(uint64_t selector,
     (void)target;
     (void)reference;
 
-    if (!ivars->controller) {
+    iSCSIKitDext * controller = copyController(ivars);
+    if (!controller) {
         return kIOReturnNotReady;
+    }
+    kern_return_t ret = Dispatch(controller, selector, arguments);
+    controller->release();
+    return ret;
+}
+
+kern_return_t iSCSIKitUserClient::Dispatch(iSCSIKitDext * controller, uint64_t selector,
+                                           IOUserClientMethodArguments * arguments)
+{
+    if (selector == kISCSIKitMethodHello) {
+        if (arguments->scalarInputCount < 1 || !arguments->scalarOutput ||
+            arguments->scalarOutputCount < 2) {
+            return kIOReturnBadArgument;
+        }
+        arguments->scalarOutput[0] = ISCSIKIT_PROTOCOL_VERSION;
+        arguments->scalarOutput[1] = ivars->epoch;
+        ivars->helloDone = arguments->scalarInput[0] == ISCSIKIT_PROTOCOL_VERSION;
+        return ivars->helloDone ? kIOReturnSuccess : kIOReturnUnsupported;
+    }
+    // Any version may ask for this one: it is how a newer daemon gets rid of us.
+    if (selector == kISCSIKitMethodRetire) {
+        return controller->DaemonRetire();
+    }
+    if (!ivars->helloDone) {
+        LOG("method %llu refused: daemon speaks another protocol version", selector);
+        return kIOReturnUnsupported;
     }
 
     switch (selector) {
@@ -122,41 +190,50 @@ kern_return_t iSCSIKitUserClient::ExternalMethod(uint64_t selector,
         if (!arguments->completion) {
             return kIOReturnBadArgument;
         }
-        OSSafeReleaseNULL(ivars->pendingCallback);
-        arguments->completion->retain();
-        ivars->pendingCallback = arguments->completion;
+        setCallback(ivars, arguments->completion);
         LOG("callback registered");
-        return kIOReturnSuccess;
+        return controller->DaemonServe(this, ivars->epoch);
+
+    case kISCSIKitMethodClaimTarget:
+        if (arguments->scalarInputCount < 2) {
+            return kIOReturnBadArgument;
+        }
+        return controller->DaemonClaimTarget(arguments->scalarInput[0],
+                                                    arguments->scalarInput[1]);
 
     case kISCSIKitMethodRegisterTarget:
         if (arguments->scalarInputCount < 1) {
             return kIOReturnBadArgument;
         }
-        return ivars->controller->DaemonRegisterTarget(arguments->scalarInput[0]);
+        return controller->DaemonRegisterTarget(arguments->scalarInput[0]);
 
     case kISCSIKitMethodUnregisterTarget:
         if (arguments->scalarInputCount < 1) {
             return kIOReturnBadArgument;
         }
-        return ivars->controller->DaemonUnregisterTarget(arguments->scalarInput[0]);
+        return controller->DaemonUnregisterTarget(arguments->scalarInput[0]);
 
     case kISCSIKitMethodDequeueTask:
-        if (arguments->scalarInputCount < 1) {
+        if (arguments->scalarInputCount < 2) {
             return kIOReturnBadArgument;
         }
-        return ivars->controller->DaemonDequeueTask(arguments->scalarInput[0], arguments);
+        return controller->DaemonDequeueTask(ivars->epoch, arguments->scalarInput[0],
+                                                    arguments->scalarInput[1], arguments);
 
     case kISCSIKitMethodListPending:
         if (arguments->scalarInputCount < 1) {
             return kIOReturnBadArgument;
         }
-        return ivars->controller->DaemonListPending(arguments->scalarInput[0], arguments);
+        return controller->DaemonListPending(ivars->epoch, arguments->scalarInput[0], arguments);
 
     case kISCSIKitMethodReadEvents:
         if (arguments->scalarInputCount < 1) {
             return kIOReturnBadArgument;
         }
-        return ivars->controller->DaemonReadEvents(arguments->scalarInput[0], arguments);
+        return controller->DaemonReadEvents(arguments->scalarInput[0], arguments);
+
+    case kISCSIKitMethodStats:
+        return controller->DaemonStats(arguments);
 
     case kISCSIKitMethodCompleteTask: {
         // Large inputs arrive as an IOMemoryDescriptor, small ones as OSData.
@@ -167,8 +244,8 @@ kern_return_t iSCSIKitUserClient::ExternalMethod(uint64_t selector,
             if (ret != kIOReturnSuccess || !map) {
                 return ret != kIOReturnSuccess ? ret : kIOReturnNoMemory;
             }
-            ret = ivars->controller->DaemonCompleteTask(
-                reinterpret_cast<const void *>(map->GetAddress()), map->GetLength());
+            ret = controller->DaemonCompleteTask(
+                ivars->epoch, reinterpret_cast<const void *>(map->GetAddress()), map->GetLength());
             map->release();
             return ret;
         }
@@ -180,7 +257,7 @@ kern_return_t iSCSIKitUserClient::ExternalMethod(uint64_t selector,
         if (!bytes) {
             return kIOReturnBadArgument;
         }
-        return ivars->controller->DaemonCompleteTask(bytes, length);
+        return controller->DaemonCompleteTask(ivars->epoch, bytes, length);
     }
 
     default:

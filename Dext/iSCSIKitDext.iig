@@ -3,6 +3,7 @@
 
 #include <DriverKit/IOService.iig>
 #include <DriverKit/IOUserClient.iig>
+#include <DriverKit/IOTimerDispatchSource.iig>
 #include <SCSIControllerDriverKit/IOUserSCSIParallelInterfaceController.iig>
 
 class iSCSIKitUserClient;
@@ -17,16 +18,28 @@ public:
     virtual kern_return_t NewUserClient(uint32_t type, IOUserClient ** userClient) override;
 
     // Daemon-facing plumbing, called by iSCSIKitUserClient::ExternalMethod.
-    virtual bool DaemonSetUserClient(iSCSIKitUserClient * client) LOCALONLY;
+    // `epoch` is what DaemonConnect returned: calls from a client the dext has
+    // cut off get kIOReturnNotAttached.
+    virtual uint64_t DaemonConnect(iSCSIKitUserClient * client) LOCALONLY;  // 0: refused
+    virtual kern_return_t DaemonServe(iSCSIKitUserClient * client, uint64_t epoch) LOCALONLY;
+    virtual void DaemonDisconnect(iSCSIKitUserClient * client, uint64_t epoch) LOCALONLY;
+    virtual kern_return_t DaemonRetire() LOCALONLY;
+    virtual kern_return_t DaemonClaimTarget(uint64_t targetID, uint64_t identity) LOCALONLY;
     virtual kern_return_t DaemonRegisterTarget(uint64_t targetID) LOCALONLY;
     virtual kern_return_t DaemonUnregisterTarget(uint64_t targetID) LOCALONLY;
-    virtual kern_return_t DaemonDequeueTask(uint64_t taskID,
+    virtual kern_return_t DaemonDequeueTask(uint64_t epoch, uint64_t taskID, uint64_t seq,
                                             IOUserClientMethodArguments * arguments) LOCALONLY;
-    virtual kern_return_t DaemonCompleteTask(const void * bytes, uint64_t length) LOCALONLY;
+    virtual kern_return_t DaemonCompleteTask(uint64_t epoch, const void * bytes,
+                                             uint64_t length) LOCALONLY;
     virtual kern_return_t DaemonReadEvents(uint64_t startIndex,
                                            IOUserClientMethodArguments * arguments) LOCALONLY;
-    virtual kern_return_t DaemonListPending(uint64_t minAgeMs,
+    virtual kern_return_t DaemonListPending(uint64_t epoch, uint64_t minAgeMs,
                                             IOUserClientMethodArguments * arguments) LOCALONLY;
+    virtual kern_return_t DaemonStats(IOUserClientMethodArguments * arguments) LOCALONLY;
+
+    // Once a second while any task is held.
+    virtual void DeadlineTick(OSAction * action, uint64_t time)
+        TYPE(IOTimerDispatchSource::TimerOccurred);
 
     // Completion routine type definitions.
     virtual void

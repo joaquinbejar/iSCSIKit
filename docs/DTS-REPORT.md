@@ -1,5 +1,10 @@
 # Feedback Assistant / DTS Incident
 
+> Historical report for the macOS 26 path. On macOS 27.3.1, build 44
+> enabled software I/O and completed repeated formats and verified reads
+> and writes with an in-memory target. See [the results](VALIDATION-44.md).
+> The earlier zero-filled buffers on macOS 26 remain unexplained.
+
 Filed with Apple on 2026-09-16 as **FB24799838** (Developer Technologies & SDKs › DriverKit, macOS 26.6.2 25G82). DTS code-level support request **Case-ID 22255765** (same day), with the focused reproducer in `Reproducer/`.
 
 Current title: SCSIControllerDriverKit: formatting writes arrive zero-filled
