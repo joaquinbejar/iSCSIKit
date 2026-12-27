@@ -86,6 +86,34 @@ un target en memoria. Se amplió a 3 GiB para la prueba de tres volúmenes.
   muestras de la prueba. Las 42 consultas a `launchd` de ese intervalo
   respondieron en 31 ms o menos.
 
+## Escrituras pequeñas y parada durante un fallo
+
+En un volumen APFS de 512 MiB se clonaron ocho archivos de 8 MiB con
+`clonefile` y se reescribieron los originales en paralelo, por bloques
+aleatorios de 4 KiB. Se repitió con otros ocho archivos y dos pasadas
+con contenido distinto, la segunda en orden inverso. Cada hilo leyó de
+inmediato uno de cada 128 bloques y acabó con `fsync` y `F_FULLFSYNC`.
+
+| Pasadas | Escrituras de la prueba | Solicitudes de escritura del volumen | Tiempo hasta sincronizar |
+|---|---:|---:|---:|
+| Una | 16.384 | 8.522 | 1,194 s |
+| Dos | 32.768 | 17.130 | 2,075 s |
+
+Las solicitudes son incrementos del contador de `AppleAPFSVolume`
+entre muestras. Incluyen actividad ajena a los hilos de prueba dentro
+del mismo volumen. El segundo incremento supera las 10.279 solicitudes
+observadas durante el bloqueo antiguo. Un contador acumulado no mide
+el número de buffers ocupados simultáneamente. Se comprobaron los
+SHA256 de los originales y de los clones después de reconectar.
+
+Después, con los 32 archivos todavía en el disco, el target en memoria
+dejó de contestar al recibir una escritura de 1 MiB. Se envió `SIGTERM`
+al daemon con esa escritura pendiente y el archivo abierto. La escritura
+y la sincronización terminaron a los 10,77 s. El daemon rechazó la
+parada, siguió atendiendo el disco y lo retiró en 0,61 s al repetir la
+señal con el archivo cerrado. Los 33 archivos coincidieron tras otro
+montaje y `diskutil verifyVolume` devolvió código 0.
+
 ## Cómo comprobar las trazas
 
 Para una ejecución sin interrupciones se usa `scripts/check-trace.py`.
@@ -150,6 +178,13 @@ finalización cada una. Se mantiene el error `ResponseNotFound` en la
 verificación de las 65 trazas. Los dos reintentos recibieron
 `TargetRefused`. En conjunto fueron 117.063 recepciones, 117.061
 finalizaciones y dos rechazos. Los 65 hashes de traza coincidieron.
+
+La tanda posterior de escrituras pequeñas y parada con el archivo
+abierto añadió cuatro trazas, 80.570 recepciones y 80.570 finalizaciones.
+Las cuatro pasaron la verificación individual con errores de transporte
+permitidos. Hubo dos fallos de lectura o escritura durante la tanda.
+Los 69 hashes coincidieron. El verificador acumulado sigue señalando las
+dos respuestas tardías anteriores, sin avisos nuevos.
 
 El cambio de orden de `eb7350a` pasó la prueba con un sondeo en espera
 y una lectura perdida usando libiscsi y el target en memoria. Sigue
