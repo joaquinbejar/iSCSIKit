@@ -145,6 +145,22 @@ final class LiveSessionTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(events("login").count, 1)
     }
 
+    func testShortBlockReadFailsOnce() {
+        assertFailed(submit(lba: 1005, blocks: 2048))
+        assertData(submit(lba: 1005), 0)
+        XCTAssertEqual(events("read"), ["1005", "1005"])
+    }
+
+    func testShortBlockWriteFailsWithoutReplay() {
+        assertFailed(submit(lba: 1005, write: 7, blocks: 2048))
+        guard case .answered(let r)? = outcome(submit(lba: 1005, blocks: 2048)) else {
+            return XCTFail("no read after short write")
+        }
+        XCTAssertEqual(r.status, 0)
+        XCTAssertEqual(r.dataIn, Data(repeating: 7, count: 2047 * 512) + Data(count: 512))
+        XCTAssertEqual(events("write"), ["1005"])
+    }
+
     func testParallelWritesAndReads() {
         let writes = (0..<30).map { submit(lba: UInt64($0) * 32, write: UInt8($0 + 1)) }
         for s in writes {

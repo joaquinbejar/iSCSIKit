@@ -346,10 +346,10 @@ public final class Initiator {
         return try Self.makeResult(task: task, status: task.pointee.status, direction: direction)
     }
 
-    /// Turns a finished libiscsi task into a RawResult, or throws when the
-    /// status is a transport sentinel rather than a SCSI status.
+    /// Turns a finished libiscsi task into a RawResult. A failed transfer
+    /// must reach the session worker before it returns status to the driver.
     static func makeResult(task: UnsafeMutablePointer<scsi_task>, status rawStatus: Int32,
-                                   direction: TransferDirection) throws -> RawResult {
+                           direction: TransferDirection) throws -> RawResult {
         // libiscsi task status is a full Int32: SCSI status bytes (0x00 GOOD,
         // 0x02 CHECK CONDITION, …) fit a byte, but the transport sentinels
         // CANCELLED/ERROR/TIMEOUT are large values (>= 0x0f000000). Truncating
@@ -360,6 +360,28 @@ public final class Initiator {
             throw ISCSIError.libiscsi("transport failure: iscsi status 0x\(String(rawStatus, radix: 16))")
         }
         let status = UInt8(rawStatus)
+
+        // READ and WRITE specify an exact number of blocks. An allocation
+        // length on e.g. INQUIRY is only an upper bound. Let the usual
+        // session recovery handle an incomplete block transfer, including
+        // a write whose result is uncertain. Never copy a partial block.
+        if status == UInt8(SCSI_STATUS_GOOD.rawValue) {
+            switch task.pointee.cdb.0 {
+            case 0x08, 0x0a, 0x28, 0x2a, 0xa8, 0xaa, 0x88, 0x8a:
+                let expected = task.pointee.expxferlen
+                guard task.pointee.residual_status == SCSI_RESIDUAL_NO_RESIDUAL else {
+                    throw ISCSIError.libiscsi("GOOD block command with residual \(task.pointee.residual) of \(expected) bytes")
+                }
+                if direction == .read {
+                    let input = task.pointee.datain
+                    guard input.size == expected, expected == 0 || input.data != nil else {
+                        throw ISCSIError.libiscsi("incomplete block read: \(input.size) of \(expected) bytes")
+                    }
+                }
+            default:
+                break
+            }
+        }
 
         // On CHECK CONDITION libiscsi stores the raw sense in `datain`; only a
         // GOOD read carries data there.
