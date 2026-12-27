@@ -1,6 +1,7 @@
 # Plan: ciclo de vida de las tareas
 
-Propuesta pendiente de aprobación. No se ha modificado código de producción.
+Aprobado el 2026-12-27. Hechos los commits 1 a 3; el driver no cambia hasta el 5.
+Pruebas: `scripts/run-tests.sh`.
 Los números 5.x remiten a `docs/STATUS-2026-12-27.md`.
 
 ## Reglas que debe cumplir el diseño
@@ -12,7 +13,8 @@ Los números 5.x remiten a `docs/STATUS-2026-12-27.md`.
 5. Una escritura caducada no puede llegar después al disco: antes de dar el error se invalida la sesión que la llevaba.
 6. En la ruta de E/S no hay `SetProperties`, `fsync`, `print` ni reconexiones síncronas.
 
-Estados: `free -> admitting -> pending -> inFlight -> completing -> free`.
+Estados: `free -> admitting -> pending -> dequeuing -> inFlight -> completing -> free`.
+`dequeuing` cubre la copia de los datos fuera del cerrojo: hoy una desconexión puede liberarlos a mitad de copia. Si una tarea debe terminar en `admitting` o `dequeuing`, el motivo se anota y se aplica al salir de ese estado.
 Desde `pending` o `inFlight`, el plazo, la desconexión del daemon y el aborto llevan a `completing`. El primero que hace la transición gana; los demás no hacen nada.
 
 ## Commits
@@ -27,7 +29,7 @@ Desde `pending` o `inFlight`, el plazo, la desconexión del daemon y el aborto l
 | 6 | Cliente y callback retenidos; aviso diferido hasta después de retornar | 5 | 5.7 |
 | 7 | Daemon: sin reconexión automática de libiscsi. Se cancela todo, se cierra y se abre sesión nueva con el **mismo ISID**, fuera del callback y en una cola por sesión | 4 | 5.6, 5.14, 5.15 |
 | 8 | Daemon: un fallo de `completeTask` se registra y se trata; no se descarta | 4, 7 | 5.17 |
-| 9 | Plazo por tarea en el dext con `fTimeoutInMilliSec`; si es cero, un valor por defecto. Aviso al daemon para invalidar la sesión | 5, 7 | 5.2 |
+| 9 | Plazo por tarea en el dext con `fTimeoutInMilliSec`; si es cero, un valor por defecto. Aviso al daemon para invalidar la sesión. Por decidir: cuánto se espera esa confirmación en una escritura si el daemon está vivo pero no responde (reglas 4 y 5) | 5, 7 | 5.2 |
 | 10 | Abortos y resets devuelven `FUNCTION_REJECTED`; la cancelación real queda para después | 5 | 5.3 |
 | 11 | Traza en cola propia, limitada y con descarte contado; sin `print` por tarea | 1 | 5.5 |
 | 12 | Controlador por software y `UserCopyDataBuffer` en macOS 27.3 o posterior; ruta actual en versiones anteriores | 5 | posible origen del panic A |
@@ -67,6 +69,6 @@ Se ejecutan en el Mac de desarrollo: sin cargar el driver, sin red y sin LUN. No
 - Una sesión bloqueada no detiene a otra.
 - `CHECK CONDITION` en lectura: cero bytes de datos y sense correcto.
 
-**`check-trace.py`:** trazas fijas correcta, con paso ausente, con finalización doble, con `STUCK` y con eventos perdidos. Solo la primera sale con cero.
+**`check-trace.py`:** trazas fijas correcta, con paso ausente, con finalización doble, con `STUCK` y con eventos perdidos. Solo la primera sale con cero. `--allow-failures` acepta además fallos registrados y bien cerrados, para la inyección de fallos.
 
 **Lo que estas pruebas no cubren:** el puente de DriverKit, el comportamiento real de libiscsi con el NAS y APFS. Eso exige el StudioM4, con autorización expresa y en el orden de la sección 6 del informe.

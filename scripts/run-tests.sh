@@ -1,0 +1,32 @@
+#!/bin/bash
+# Every test that needs no driver, no network and no LUN. Suites run in parallel.
+set -u
+cd "$(dirname "$0")/.."
+out=$(mktemp -d)
+trap 'rm -rf "$out"' EXIT
+
+task_table() {
+    clang++ -std=c++20 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
+        -fno-sanitize-recover=all Tests/TaskTable/TaskTableTests.cpp -o "$out/task-table" &&
+        "$out/task-table"
+}
+check_trace() { python3 Tests/check-trace/test_check_trace.py; }
+daemon() { (cd Daemon && PKG_CONFIG_PATH=/opt/homebrew/lib/pkgconfig swift test); }
+
+suites=(task_table check_trace daemon)
+pids=()
+for s in "${suites[@]}"; do
+    "$s" >"$out/$s.log" 2>&1 &
+    pids+=($!)
+done
+rc=0
+for i in "${!suites[@]}"; do
+    if wait "${pids[$i]}"; then
+        echo "ok    ${suites[$i]}"
+    else
+        echo "FAIL  ${suites[$i]}"
+        tail -40 "$out/${suites[$i]}.log"
+        rc=1
+    fi
+done
+exit $rc
