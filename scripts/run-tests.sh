@@ -12,9 +12,10 @@ task_table() {
         "$out/task-table"
 }
 check_trace() { python3 Tests/check-trace/test_check_trace.py; }
+fake_target() { python3 -B Tests/fake-target/test_fake_target.py; }
 daemon() { (cd Daemon && PKG_CONFIG_PATH=/opt/homebrew/lib/pkgconfig swift test --skip LiveSessionTests); }
 
-suites=(task_table check_trace daemon)
+suites=(task_table check_trace fake_target daemon)
 pids=()
 for s in "${suites[@]}"; do
     "$s" >"$out/$s.log" 2>&1 &

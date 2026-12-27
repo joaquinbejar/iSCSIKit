@@ -14,7 +14,9 @@ Faults, each affecting one READ or WRITE:
           unless a LOGICAL UNIT RESET ends it first
 Without --control, the first access to blocks 1000 to 1004 triggers them in
 that order. With --control FILE, the next access after FILE appears takes the
-fault named in it and removes the file.
+fault named in it and removes the file. To hit a specific transfer instead
+of filesystem metadata, write e.g. "slow write 1048576" or "drop read 1048576"
+to the file. The last field is the exact transfer length in bytes.
 """
 import argparse, os, socket, struct, threading
 
@@ -23,7 +25,7 @@ parser.add_argument("--port", type=int, default=0)
 parser.add_argument("--mib", type=int, default=2)
 parser.add_argument("--control")
 parser.add_argument("--refuse-reset", action="store_true", help="answer resets with 'not supported'")
-args = parser.parse_args()
+args = parser.parse_args() if __name__ == "__main__" else parser.parse_args([])
 
 BLOCK, BLOCKS = 512, args.mib * 2048
 FAULTS = {1000: "drop", 1001: "hang", 1002: "silent", 1003: "late", 1004: "slow"}
@@ -32,9 +34,7 @@ used, lock = set(), threading.Lock()
 resets = 0  # LOGICAL UNIT RESETs so far
 
 
-def execute_late(lba, data):
-    before = resets
-
+def execute_late(lba, data, before):
     def run():
         with lock:
             if resets == before:
@@ -43,6 +43,7 @@ def execute_late(lba, data):
             else:
                 print(f"aborted {lba}", flush=True)
     threading.Timer(3, run).start()
+    say(f"scheduled {lba} {len(data)}")
 
 
 def say(text):
@@ -50,18 +51,24 @@ def say(text):
         print(text, flush=True)
 
 
-def fault_for(lba, reading):
+def fault_for(lba, reading, length):
     with lock:
         if args.control:
+            op = "read" if reading else "write"
             try:
                 with open(args.control) as f:
-                    fault = f.read().strip()
+                    fields = f.read().split()
+                if not fields or fields[0] not in FAULTS.values():
+                    return None
+                fault, selector = fields[0], fields[1:]
+                if selector and selector != [op, str(length)]:
+                    return None
                 if fault == "slow" and reading:
                     return None
                 os.remove(args.control)
             except FileNotFoundError:
                 return None
-            print(f"fault {fault} {lba}", flush=True)
+            print(f"fault {fault} {lba} {op} {length}", flush=True)
             return fault
         if lba in FAULTS and lba not in used:
             used.add(lba)
@@ -146,15 +153,15 @@ class Connection:
         w["datasn"] += 1
         if len(w["data"]) == w["length"]:
             del self.pending[itt]
-            self.finish_write(itt, w["lba"], w["data"], w["fault"])
+            self.finish_write(itt, w["lba"], w["data"], w["fault"], w["generation"])
         elif len(w["data"]) == w["end"]:
             self.request_data(itt)
 
-    def finish_write(self, itt, lba, data, fault):
+    def finish_write(self, itt, lba, data, fault, generation):
         if fault == "slow":
-            return execute_late(lba, data)
+            return execute_late(lba, data, generation)
         with lock:
-            if self.attention != resets:
+            if generation != resets:
                 raise ConnectionError("write from before a reset")
             disk[lba * BLOCK:lba * BLOCK + len(data)] = data
         if fault == "late":
@@ -213,7 +220,7 @@ class Connection:
             say(f"{'read' if reading else 'write'} {lba}")
             if blocks * BLOCK != length or lba + blocks > BLOCKS:
                 raise ConnectionError("block range or transfer length mismatch")
-            fault = fault_for(lba, reading)
+            fault = fault_for(lba, reading, length)
             if fault == "drop":
                 raise ConnectionError
             if fault == "hang":
@@ -227,10 +234,12 @@ class Connection:
                 if len(data) > min(length, self.recv_limit) or itt in self.pending:
                     raise ConnectionError("invalid immediate data")
                 if len(data) < length:
+                    # A reset on another connection can occur between R2Ts.
+                    # A later UNIT ATTENTION must not revive this old write.
                     self.pending[itt] = dict(lba=lba, length=length, data=bytearray(data),
-                                             fault=fault, r2tsn=0)
+                                             fault=fault, r2tsn=0, generation=self.attention)
                     return self.request_data(itt)
-                return self.finish_write(itt, lba, data, fault)
+                return self.finish_write(itt, lba, data, fault, self.attention)
             if fault == "late":
                 raise ConnectionError
         elif op != 0:
@@ -279,8 +288,10 @@ class Connection:
         self.s.close()
 
 
-listener = socket.create_server(("127.0.0.1", args.port))
-say(f"port {listener.getsockname()[1]}")
-while True:
-    connection, _ = listener.accept()
-    threading.Thread(target=Connection(connection).serve, daemon=True).start()
+if __name__ == "__main__":
+    loopback = socket.inet_ntoa(struct.pack("!I", socket.INADDR_LOOPBACK))
+    listener = socket.create_server((loopback, args.port))
+    say(f"port {listener.getsockname()[1]}")
+    while True:
+        connection, _ = listener.accept()
+        threading.Thread(target=Connection(connection).serve, daemon=True).start()
