@@ -209,6 +209,12 @@ final class LiveSessionTests: XCTestCase, @unchecked Sendable {
     /// What the socket had not sent yet is discarded, not delivered later.
     func testAbortDiscardsUnsentOutput() throws {
         var pair: [Int32] = [socket(AF_INET, SOCK_STREAM, 0), socket(AF_INET, SOCK_STREAM, 0)]
+        // A nonblocking write can return EAGAIN after the peer has already
+        // received everything. Keep its window smaller than our send buffer.
+        var window: Int32 = 8192, sendBuffer: Int32 = 262144
+        var optionSize = socklen_t(MemoryLayout<Int32>.size)
+        XCTAssertEqual(setsockopt(pair[0], SOL_SOCKET, SO_RCVBUF, &window, optionSize), 0)
+        XCTAssertEqual(setsockopt(pair[1], SOL_SOCKET, SO_SNDBUF, &sendBuffer, optionSize), 0)
         var address = sockaddr_in()
         address.sin_family = sa_family_t(AF_INET)
         address.sin_addr.s_addr = UInt32(0x7F00_0001).bigEndian
@@ -226,10 +232,15 @@ final class LiveSessionTests: XCTestCase, @unchecked Sendable {
         let copy = dup(pair[1])
         defer { (pair + [copy]).forEach { Darwin.close($0) } }
         try LibiscsiTransport.discardOutputOnClose(pair[1])
-        _ = fcntl(pair[1], F_SETFL, O_NONBLOCK)
+        XCTAssertEqual(fcntl(pair[1], F_SETFL, O_NONBLOCK), 0)
         let chunk = [UInt8](repeating: 1, count: 65_536)
         var queued = 0
         while case let n = Darwin.write(pair[1], chunk, chunk.count), n > 0 { queued += n }
+        let writeError = errno
+        XCTAssertEqual(writeError, EAGAIN)
+        var outstanding: Int32 = 0
+        XCTAssertEqual(getsockopt(pair[1], SOL_SOCKET, SO_NWRITE, &outstanding, &optionSize), 0)
+        XCTAssertTrue(outstanding > window, "no unsent data to discard")
         LibiscsiTransport.abort(pair[1])  // `copy` is still open
         var received = 0, last = 0
         var buffer = [UInt8](repeating: 0, count: 65_536)
@@ -237,7 +248,9 @@ final class LiveSessionTests: XCTestCase, @unchecked Sendable {
             last = Darwin.read(peer, &buffer, buffer.count)
             received += max(last, 0)
         } while last > 0
+        let readError = errno
         XCTAssertEqual(last, -1, "closed in order, so everything was delivered")
+        XCTAssertEqual(readError, ECONNRESET)
         XCTAssertLessThan(received, queued)
     }
 
