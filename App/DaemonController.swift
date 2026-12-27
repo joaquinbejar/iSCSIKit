@@ -15,6 +15,7 @@ final class DaemonController: ObservableObject {
 
     @Published var state: State = .stopped
     @Published var log: String = ""
+    @Published private(set) var removingAgent = false
 
     @Published var daemonPath: String {
         didSet { UserDefaults.standard.set(daemonPath, forKey: "daemonPath") }
@@ -42,7 +43,7 @@ final class DaemonController: ObservableObject {
 
     func start(configPath: URL) {
         // A failed daemon must be restartable; only a live process blocks.
-        guard process == nil else { return }
+        guard process == nil, !removingAgent else { return }
         guard FileManager.default.isExecutableFile(atPath: daemonPath) else {
             state = .failed("daemon not found at \(daemonPath)")
             return
@@ -123,6 +124,7 @@ final class DaemonController: ObservableObject {
     var agentStatus: SMAppService.Status { agent.status }
 
     func installAgent() {
+        guard !removingAgent else { return }
         do {
             try agent.register()
             logger.info("launch agent registered")
@@ -133,12 +135,36 @@ final class DaemonController: ObservableObject {
     }
 
     func removeAgent() {
+        guard !removingAgent, process == nil, agent.status == .enabled else { return }
+        removingAgent = true
+        DispatchQueue.global(qos: .userInitiated).async {
+            let ready = AgentShutdown.prepare()
+            Task { @MainActor [self] in finishRemoval(ready) }
+        }
+    }
+
+    private func finishRemoval(_ ready: Bool) {
+        defer { removingAgent = false }
+        guard ready, process == nil, AgentShutdown.activity() == .idle else {
+            state = .failed("Could not confirm a safe stop. Close files on iSCSI disks and retry. The agent was kept.")
+            return
+        }
         do {
             try agent.unregister()
+            state = .stopped
             logger.info("launch agent removed")
         } catch {
             state = .failed("agent removal failed: \(error.localizedDescription)")
         }
-        objectWillChange.send()
+    }
+
+    /// Sending SIGINT is asynchronous and the daemon may refuse to stop.
+    func changeDriver(_ change: () -> Void) {
+        guard !removingAgent, process == nil, agent.status != .enabled else { return }
+        guard AgentShutdown.activity() == .idle else {
+            state = .failed("Could not confirm that all iSCSI disks and clients have been removed.")
+            return
+        }
+        change()
     }
 }

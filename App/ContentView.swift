@@ -21,16 +21,14 @@ struct ContentView: View {
                 HStack {
                     driverStatusView
                     Spacer()
-                    Button("Install Driver") { extensionManager.activate() }
-                    Button("Remove Driver") {
-                        // Sessions die with the driver; stop the pump first so
-                        // the daemon does not spin on a vanished user client.
-                        daemon.stop()
-                        extensionManager.deactivate()
-                    }
-                    .disabled(extensionManager.status == .unknown
-                              || extensionManager.status == .removed
-                              || extensionManager.status == .removalPendingReboot)
+                    Button("Install Driver") { daemon.changeDriver { extensionManager.activate() } }
+                        .disabled(driverInUse)
+                        .help("Disconnect and remove the login agent before changing the driver.")
+                    Button("Remove Driver") { daemon.changeDriver { extensionManager.deactivate() } }
+                        .disabled(driverInUse || extensionManager.status == .unknown
+                                  || extensionManager.status == .removed
+                                  || extensionManager.status == .removalPendingReboot)
+                        .help("Disconnect and remove the login agent before changing the driver.")
                 }
                 .padding(4)
             }
@@ -90,7 +88,7 @@ struct ContentView: View {
                         Button("Connect All") {
                             daemon.start(configPath: TargetStore.configPath)
                         }
-                        .disabled(isDaemonRunning || targetStore.targets.isEmpty)
+                        .disabled(isDaemonRunning || daemon.removingAgent || targetStore.targets.isEmpty)
                         Button("Disconnect") { daemon.stop() }
                             .disabled(daemon.state == .stopped)
                     }
@@ -103,9 +101,11 @@ struct ContentView: View {
                         agentStatusView
                         Spacer()
                         Button("Install Login Agent") { daemon.installAgent() }
-                            .disabled(daemon.agentStatus == .enabled)
-                        Button("Remove Agent") { daemon.removeAgent() }
-                            .disabled(daemon.agentStatus != .enabled)
+                            .disabled(daemon.removingAgent || daemon.agentStatus == .enabled)
+                        Button(daemon.removingAgent ? "Stopping agent…" : "Remove Agent") {
+                            daemon.removeAgent()
+                        }
+                        .disabled(isDaemonRunning || daemon.removingAgent || daemon.agentStatus != .enabled)
                     }
                     if !daemon.log.isEmpty {
                         ScrollView {
@@ -166,6 +166,10 @@ struct ContentView: View {
             Label("No login agent", systemImage: "clock")
                 .foregroundStyle(.secondary)
         }
+    }
+
+    private var driverInUse: Bool {
+        isDaemonRunning || daemon.removingAgent || daemon.agentStatus == .enabled
     }
 
     private var isDaemonRunning: Bool {

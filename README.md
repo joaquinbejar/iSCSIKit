@@ -202,7 +202,10 @@ The app persists a target list and supervises the daemon for you:
    list the app writes to
    `~/Library/Application Support/iSCSIKit/targets.json` (mutual CHAP
    credentials included), and logs to `/tmp/iscsikitd.log`. **Remove Agent**
-   unregisters it.
+   requests a clean shutdown. The app keeps the agent registered if a
+   disk stays busy or the driver still has a client. Close the files and
+   retry. Disconnect the manual daemon and remove the login agent before
+   replacing or removing the driver in the app.
 
 ## Project Layout
 

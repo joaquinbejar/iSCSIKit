@@ -13,9 +13,13 @@ task_table() {
 }
 check_trace() { python3 Tests/check-trace/test_check_trace.py; }
 fake_target() { python3 -B Tests/fake-target/test_fake_target.py; }
+agent() {
+    swiftc -swift-version 6 App/AgentShutdown.swift Tests/AgentShutdown/AgentShutdownTests.swift \
+        -o "$out/agent" && "$out/agent"
+}
 daemon() { (cd Daemon && PKG_CONFIG_PATH=/opt/homebrew/lib/pkgconfig swift test --skip LiveSessionTests); }
 
-suites=(task_table check_trace fake_target daemon)
+suites=(task_table check_trace fake_target agent daemon)
 pids=()
 for s in "${suites[@]}"; do
     "$s" >"$out/$s.log" 2>&1 &
