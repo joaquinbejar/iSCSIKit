@@ -2,6 +2,29 @@ import XCTest
 @testable import iscsikitd
 
 final class TraceLogTests: XCTestCase {
+    func testConcurrentProducersWithOneFlusherKeepEverySequence() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let trace = TraceLog(full: true, directory: dir)
+        let flush = DispatchQueue(label: "trace.flush.test")
+        let producers = 8, perProducer = 1_000
+        DispatchQueue.concurrentPerform(iterations: producers) { i in
+            for j in 0..<perProducer {
+                trace.routine("Callback", seq: UInt64(i * perProducer + j), task: UInt64(i))
+                if j % 128 == 0 { flush.async { trace.flush() } }
+            }
+        }
+        flush.sync { trace.flush() }
+        let text = try String(contentsOfFile: trace.path, encoding: .utf8)
+        let lines = text.split(separator: "\n")
+        XCTAssertEqual(lines.count, producers * perProducer)
+        let numbers = try lines.map { line in
+            let seq = try XCTUnwrap(line.split(separator: " ").first { $0.hasPrefix("seq=") })
+            return try XCTUnwrap(Int(seq.dropFirst(4)))
+        }
+        XCTAssertEqual(numbers.sorted(), Array(0..<(producers * perProducer)))
+    }
+
     func testFastRestartPreservesEarlierFileAndOneRecordPerEvent() throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: dir) }
