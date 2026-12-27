@@ -40,6 +40,10 @@ final class SessionPump: @unchecked Sendable {
 
     private let dextQueue = DispatchQueue(label: "com.taunais.iscsikit.dext")
     private let traceQueue = DispatchQueue(label: "com.taunais.iscsikit.trace")
+    // Only this queue may wait for the disk the trace is on: that disk can be
+    // stuck because of us, and the counters must still come out then.
+    private let traceFileQueue = DispatchQueue(label: "com.taunais.iscsikit.tracefile")
+    private let statsQueue = DispatchQueue(label: "com.taunais.iscsikit.stats")
     private let stopQueue = DispatchQueue(label: "com.taunais.iscsikit.stop")
     private let trace = TraceLog()
     // Set once in run(), before anything else is started.
@@ -51,7 +55,7 @@ final class SessionPump: @unchecked Sendable {
     private var timers: [DispatchSourceTimer] = []
     private var dextEventIndex: UInt64 = 0  // traceQueue
     private var dextEventsLost: UInt64 = 0  // traceQueue
-    private var reported = ISCSIKitStats()  // traceQueue
+    private var reported = ISCSIKitStats()  // statsQueue
     private var recoveredTasks = 0          // dextQueue
     private var stopping = false            // stopQueue
     private var powerNotifier: io_object_t = 0
@@ -102,7 +106,8 @@ final class SessionPump: @unchecked Sendable {
         every(1000, on: dextQueue) { [weak self] in self?.sweepPending() }
         // The dext's ring holds ISCSIKIT_EVENT_RING events, about 7 per task.
         every(250, on: traceQueue) { [weak self] in self?.drainTrace() }
-        every(5000, on: traceQueue) { [weak self] in self?.reportStats() }
+        every(250, on: traceFileQueue) { [weak self] in self?.trace.flush() }
+        every(5000, on: statsQueue) { [weak self] in self?.reportStats() }
 
         installSignalHandlers()
         registerForPowerNotifications()
@@ -321,11 +326,13 @@ final class SessionPump: @unchecked Sendable {
                 break
             }
         }
-        trace.flush()
     }
 
     private func reportStats() {
-        guard let now = try? dext.stats(), now.received != reported.received else { return }
+        guard let now = try? dext.stats() else { return }
+        // Quiet only when nothing happened and nothing is waiting.
+        guard now.received != reported.received || now.completed != reported.completed
+                || now.pending > 0 || now.inFlight > 0 else { return }
         print("tasks: \(now.received - reported.received) new, \(now.completed) completed of \(now.received), "
               + "\(now.pending) pending, \(now.inFlight) in flight, max held \(now.maxPending), "
               + "refused \(now.refused), expired \(now.expired), stale \(now.staleResponses)")
@@ -410,6 +417,14 @@ final class SessionPump: @unchecked Sendable {
             }
         }
         traceQueue.sync { drainTrace() }
+        let written = DispatchSemaphore(value: 0)
+        traceFileQueue.async { [trace] in
+            trace.flush()
+            written.signal()
+        }
+        if written.wait(timeout: .now() + 5) == .timedOut {
+            logError("the trace could not be written in time")
+        }
         exit(code)
     }
 }
