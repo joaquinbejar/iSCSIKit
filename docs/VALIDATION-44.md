@@ -214,7 +214,7 @@ se mantuvo 70 s sin cortes ni escrituras.
 | Muerte del daemon, reinicio a los 0,5 s y a los 11 s | Datos sincronizados y correctos |
 | Daemon congelado 75 s | Datos correctos a los 85 s |
 | Retirada, reconexión y montaje | 24 ficheros y `verifyVolume` correctos |
-| Carga mixta de 4 minutos | 48 GiB escritos y leídos de ficheros grandes y 722.000 ficheros pequeños, sin diferencias. 762.641 escrituras y cero errores |
+| Carga mixta de 4 minutos | 24 GiB escritos y 24 GiB leídos en ficheros grandes, más 722.000 ficheros pequeños, sin diferencias. 762.641 escrituras y cero errores |
 
 El equipo no se reinició. Las consultas a `launchd` respondieron en 29 ms o
 menos durante toda la sesión, incluida la repetición previa de los fallos
