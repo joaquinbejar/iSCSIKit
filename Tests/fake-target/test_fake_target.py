@@ -9,6 +9,26 @@ import fake_target as target
 
 
 class TargetTests(unittest.TestCase):
+    def test_short_io_reports_one_block_missing(self):
+        for blocks in (1, 2):
+            for op in (0x28, 0x2a):
+                with self.subTest(op=op, blocks=blocks), patch.object(target, "disk", bytearray(1024)), \
+                        patch.object(target, "fault_for", return_value="short"):
+                    conn = target.Connection(Mock())
+                    cmd = bytearray(48)
+                    struct.pack_into(">II", cmd, 16, 7, blocks * 512)
+                    cmd[32] = op
+                    struct.pack_into(">H", cmd, 39, blocks)
+                    reading = op == 0x28
+                    conn.command(cmd, b"" if reading else b"A" * (blocks * 512))
+                    packet, = conn.s.sendall.call_args.args
+                    data = reading and blocks == 2
+                    self.assertEqual(packet[:4], bytes([0x25, 0x83, 0, 0] if data else [0x21, 0x82, 0, 0]))
+                    self.assertEqual(struct.unpack_from(">I", packet, 44)[0], 512)
+                    self.assertEqual(packet[48:], bytes(512) if data else b"")
+                    expected = b"A" * 512 if not reading and blocks == 2 else b""
+                    self.assertEqual(target.disk, expected.ljust(1024, b"\0"))
+
     def test_control_waits_for_selected_transfer_and_fires_once(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "control"

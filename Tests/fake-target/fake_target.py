@@ -12,7 +12,8 @@ Faults, each affecting one READ or WRITE:
   late    executes, then drops the connection without answering
   slow    a WRITE is executed 3 s later, whatever happens to its connection,
           unless a LOGICAL UNIT RESET ends it first
-Without --control, the first access to blocks 1000 to 1004 triggers them in
+  short   returns GOOD with one block missing and an underflow residual
+Without --control, the first access to blocks 1000 to 1005 triggers them in
 that order. With --control FILE, the next access after FILE appears takes the
 fault named in it and removes the file. To hit a specific transfer instead
 of filesystem metadata, write e.g. "slow write 1048576" or "drop read 1048576"
@@ -28,7 +29,7 @@ parser.add_argument("--refuse-reset", action="store_true", help="answer resets w
 args = parser.parse_args() if __name__ == "__main__" else parser.parse_args([])
 
 BLOCK, BLOCKS = 512, args.mib * 2048
-FAULTS = {1000: "drop", 1001: "hang", 1002: "silent", 1003: "late", 1004: "slow"}
+FAULTS = {1000: "drop", 1001: "hang", 1002: "silent", 1003: "late", 1004: "slow", 1005: "short"}
 disk = bytearray(BLOCK * BLOCKS)
 used, lock = set(), threading.Lock()
 resets = 0  # LOGICAL UNIT RESETs so far
@@ -160,13 +161,21 @@ class Connection:
     def finish_write(self, itt, lba, data, fault, generation):
         if fault == "slow":
             return execute_late(lba, data, generation)
+        short = fault == "short" and len(data) >= BLOCK
+        if short:
+            data = data[:-BLOCK]
         with lock:
             if generation != resets:
                 raise ConnectionError("write from before a reset")
             disk[lba * BLOCK:lba * BLOCK + len(data)] = data
         if fault == "late":
             raise ConnectionError
+        if short:
+            return self.underflow(itt)
         self.send(0x21, 0x80, itt)
+
+    def underflow(self, itt):
+        self.send(0x21, 0x82, itt, tail=struct.pack(">III", 0, 0, BLOCK))
 
     def data_in(self, itt, out, length):
         offset = datasn = 0
@@ -230,6 +239,10 @@ class Connection:
                 return
             if reading:
                 out = bytes(disk[lba * BLOCK:(lba + blocks) * BLOCK])
+                if fault == "short" and out:
+                    out = out[:-BLOCK]
+                    if not out:
+                        return self.underflow(itt)
             else:
                 if len(data) > min(length, self.recv_limit) or itt in self.pending:
                     raise ConnectionError("invalid immediate data")
