@@ -76,13 +76,26 @@ if [ "$CODE" = 4 ] && [ "$REBOOT" = 1 ]; then
 fi
 [ "$CODE" = 0 ] || exit "$CODE"
 
-# Trust what is installed, not what the request reported.
+# Trust what is running, not what was requested: after an upgrade macOS lists
+# the new build as active while the old process goes on until it stops.
+running() {
+  remote "p=\$(ps -axo command | sed -n 's|^\(/Library/SystemExtensions/.*/$DEXT_ID.dext\)/$DEXT_ID .*|\1|p' | head -1)
+    [ -n \"\$p\" ] && plutil -extract CFBundleVersion raw \"\$p/Info.plist\"" 2>/dev/null || true
+}
+if [ "$(running)" != "$WANT" ]; then
+  remote /Applications/iSCSIKit.app/Contents/Library/iSCSIKitDaemon.app/Contents/MacOS/iSCSIKitDaemon \
+    retire-driver || true
+fi
 for _ in $(seq 15); do
-  if remote systemextensionsctl list | grep "$DEXT_ID" | grep -q "/$WANT).*\[activated enabled\]"; then
-    echo "driver build $WANT active on $HOST"; exit 0
+  if [ "$(running)" = "$WANT" ]; then
+    echo "driver build $WANT running on $HOST"; exit 0
   fi
   sleep 2
 done
-echo "error: build $WANT is not the active driver on $HOST" >&2
+OLD=$(running)
+if [ -n "$OLD" ] && remote systemextensionsctl list | grep "$DEXT_ID" | grep -q "/$WANT).*\[activated enabled\]"; then
+  echo "build $WANT is installed but $OLD is still running: restart $HOST" >&2; exit 4
+fi
+echo "error: build $WANT is not running on $HOST" >&2
 remote systemextensionsctl list | grep "$DEXT_ID" >&2 || true
 exit 1

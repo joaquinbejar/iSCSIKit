@@ -65,6 +65,10 @@ enum ISCSIKitSelector {
     // the id belongs to something else. Identity 0 only asks whether it is
     // free: success, or kIOReturnBusy until an unregister has finished.
     kISCSIKitMethodClaimTarget = 9,
+    // Stops the driver so that macOS starts the version that replaced it;
+    // otherwise an upgrade only takes effect at the next restart.
+    // kIOReturnBusy while any target exists.
+    kISCSIKitMethodRetire = 10,
 };
 
 // Diagnostic trace: one event per step of a task's life in the dext. Every

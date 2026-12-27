@@ -107,6 +107,13 @@ final class DextClient: @unchecked Sendable {
         }
     }
 
+    func retire() throws {
+        let ret = IOConnectCallScalarMethod(
+            connection, UInt32(kISCSIKitMethodRetire.rawValue), nil, 0, nil, nil
+        )
+        guard ret == KERN_SUCCESS else { throw DextClientError.ioKit("Retire", ret) }
+    }
+
     /// See kISCSIKitMethodClaimTarget. False: the id belongs to another LUN.
     func claimTarget(_ targetID: UInt64, identity: UInt64) throws -> Bool {
         var input = [targetID, identity]

@@ -166,6 +166,9 @@ kern_return_t iSCSIKitUserClient::ExternalMethod(uint64_t selector,
         LOG("callback registered");
         return kIOReturnSuccess;
 
+    case kISCSIKitMethodRetire:
+        return ivars->controller->DaemonRetire();
+
     case kISCSIKitMethodClaimTarget:
         if (arguments->scalarInputCount < 2) {
             return kIOReturnBadArgument;

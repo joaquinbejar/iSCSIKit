@@ -452,6 +452,25 @@ void IMPL(iSCSIKitDext, DeadlineTick)
 
 #pragma mark - Targets
 
+kern_return_t iSCSIKitDext::DaemonRetire()
+{
+    bool busy = false;
+    IOLockLock(ivars->lock);
+    for (const auto & target : ivars->targets) {
+        busy |= target.identity != 0;
+    }
+    IOLockUnlock(ivars->lock);
+    if (busy) {
+        return kIOReturnBusy;
+    }
+    retain();
+    ivars->targetOpsQueue->DispatchAsync(^{
+        LOG("retiring: 0x%x", Terminate(0));
+        release();
+    });
+    return kIOReturnSuccess;
+}
+
 kern_return_t iSCSIKitDext::DaemonClaimTarget(uint64_t targetID, uint64_t identity)
 {
     if (targetID >= ISCSIKIT_MAX_TARGETS) {
