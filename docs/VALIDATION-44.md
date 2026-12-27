@@ -114,6 +114,36 @@ parada, siguió atendiendo el disco y lo retiró en 0,61 s al repetir la
 señal con el archivo cerrado. Los 33 archivos coincidieron tras otro
 montaje y `diskutil verifyVolume` devolvió código 0.
 
+## Pérdida de respuesta y varios intentos de login fallidos
+
+Se abrió el daemon firmado de `12aeb94` con LaunchServices. En otro
+volumen APFS de 512 MiB se simuló la caída del target en memoria.
+Un intermediario local esperó la respuesta de éxito a una orden de
+1 MiB, cortó la conexión antes de entregarla al iniciador y rechazó
+los nuevos logins durante 15 o 60 s. En cada reconexión se observó
+la confirmación del reset. No se interrumpió la red del equipo.
+
+| Operación | Corte | Logins rechazados | Hasta verificar los 64 MiB |
+|---|---:|---:|---:|
+| Escritura | 15 s | 4 | 18,38 s |
+| Escritura | 60 s | 7 | 66,58 s |
+| Lectura | 60 s | 7 | 66,22 s |
+
+En el corte largo de escritura, el daemon dio por incierto el resultado
+de una orden y vencieron otras siete sin salir. En el de lectura vencieron
+ocho órdenes enviadas. En ambos casos se registraron nuevas peticiones
+con las mismas operaciones, direcciones y longitudes tras las respectivas
+finalizaciones. Las nuevas peticiones terminaron con éxito. Por ejemplo,
+la escritura 202.155 falló a los 60,30 s y la 202.168 terminó con
+1.048.576 bytes transferidos a los 66,32 s desde la primera recepción.
+
+En los tres casos se retiró y volvió a conectar el disco. Pasaron
+`verifyVolume` y la comparación de SHA256 de los 64 MiB y de otros
+16 MiB sincronizados antes de la serie. En los dos cortes largos se
+observó un hilo de `launchd` en espera no interrumpible. Las 66 consultas
+a `launchd` respondieron en 32 ms o menos. El contador de bytes escritos
+en el volumen de datos del sistema aumentó en ambos intervalos.
+
 ## Cómo comprobar las trazas
 
 Para una ejecución sin interrupciones se usa `scripts/check-trace.py`.
@@ -185,6 +215,11 @@ Las cuatro pasaron la verificación individual con errores de transporte
 permitidos. Hubo dos fallos de lectura o escritura durante la tanda.
 Los 69 hashes coincidieron. El verificador acumulado sigue señalando las
 dos respuestas tardías anteriores, sin avisos nuevos.
+
+Las tres pérdidas de respuesta con rechazos de login añadieron cinco
+trazas y 8.288 tareas completas. En el conjunto de 74 ficheros hubo
+205.921 recepciones, 205.919 finalizaciones y dos rechazos. Coincidieron
+los 74 hashes. Persisten los dos avisos de retirada sin conexión.
 
 El cambio de orden de `eb7350a` pasó la prueba con un sondeo en espera
 y una lectura perdida usando libiscsi y el target en memoria. Sigue
