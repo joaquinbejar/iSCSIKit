@@ -195,8 +195,39 @@ TCP antes de enviar el SYN. Con el daemon de `12aeb94` la retirada del
 disco vacío tardó 0,63 s. El registro de Red local no encontraba el
 identificador de aplicación para el UUID del proceso de la sesión SSH.
 Al abrir el daemon firmado con LaunchServices, el sistema identificó
-su bundle y solicitó el permiso de Red local. Queda pendiente comprobar
-el reset y ensayar las escrituras sobre la LUN exclusiva.
+su bundle y solicitó el permiso de Red local. Con el permiso concedido se
+hicieron las pruebas de escritura que se describen a continuación.
+
+## APFS sobre un NAS
+
+Con el daemon firmado de `e515cb5`, la extensión 44 y una LUN exclusiva de
+16 GiB en un NAS ASUSTOR. Antes de escribir se cotejaron capacidad y número
+de serie, el NAS confirmó el LOGICAL UNIT RESET y la sesión en solo lectura
+se mantuvo 70 s sin cortes ni escrituras.
+
+| Prueba | Resultado observado |
+|---|---|
+| Formato APFS y ocho escritores de 8 MiB | SHA256 correcto |
+| 1 GiB secuencial en ocho ficheros | 272 MiB/s al escribir con `F_FULLFSYNC`; 727 a 984 MiB/s al leer, en parte desde la caché del NAS |
+| 16.384 escrituras aleatorias de 4 KiB sobre ficheros clonados | 1,96 s. Originales y clones correctos |
+| Parada con un archivo abierto | Rechazada en 0,29 s. El disco siguió disponible |
+| Muerte del daemon, reinicio a los 0,5 s y a los 11 s | Datos sincronizados y correctos |
+| Daemon congelado 75 s | Datos correctos a los 85 s |
+| Retirada, reconexión y montaje | 24 ficheros y `verifyVolume` correctos |
+| Carga mixta de 4 minutos | 48 GiB escritos y leídos de ficheros grandes y 722.000 ficheros pequeños, sin diferencias. 762.641 escrituras y cero errores |
+
+El equipo no se reinició. Las consultas a `launchd` respondieron en 29 ms o
+menos durante toda la sesión, incluida la repetición previa de los fallos
+con el target en memoria. En esa repetición el target respondió `GOOD` a una
+lectura y a una escritura de 1 MiB con un bloque de menos. El daemon
+rechazó ambas respuestas y los ficheros quedaron correctos.
+
+Las once trazas de esta sesión se añadieron a las 74 anteriores. En total
+hubo 1.077.226 recepciones, 1.077.224 finalizaciones y dos rechazos: los dos
+avisos descritos en el apartado siguiente, anteriores a `eb7350a`.
+
+No se cortó la red ni se reinició el NAS durante una escritura. Tampoco se
+probaron la suspensión del equipo, otros modelos de NAS ni periodos de días.
 
 ## Respuesta tardía al retirar un disco sin conexión
 
@@ -222,8 +253,9 @@ trazas y 8.288 tareas completas. En el conjunto de 74 ficheros hubo
 los 74 hashes. Persisten los dos avisos de retirada sin conexión.
 
 El cambio de orden de `eb7350a` pasó la prueba con un sondeo en espera
-y una lectura perdida usando libiscsi y el target en memoria. Sigue
-pendiente reproducir ese cierre con el dext y el daemon corregido.
+y una lectura perdida usando libiscsi y el target en memoria. Repetida
+con el dext y el daemon de `e515cb5`, la retirada tardó 0,17 s y no hubo
+`ResponseNotFound`.
 
 ## Pruebas sin la extensión
 

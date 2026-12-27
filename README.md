@@ -59,7 +59,8 @@ it against the target with libiscsi's raw passthrough, and completes it back
 
 **Read only by default.** On macOS 27.3.1, notarized build 44 completed
 repeated APFS formats and verified concurrent reads and writes against an
-in-memory iSCSI target. The test included network faults and reconnects.
+in-memory iSCSI target, including network faults and reconnects. It also
+passed formatting, integrity, daemon failure and load tests on one NAS LUN.
 See the [validation record](docs/VALIDATION-44.md) for scope and limits.
 The [macOS 26 investigation](docs/WRITE-PATH-INVESTIGATION.md) covers the
 older controller path.
