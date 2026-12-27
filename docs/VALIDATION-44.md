@@ -54,6 +54,38 @@ procesos a la espera de E/S. En las dos pausas de 75 s sobre APFS,
 las consultas de servicio a `launchd` siguieron respondiendo y avanzó
 el contador de bytes escritos en el volumen de datos del sistema.
 
+## Pruebas posteriores de cierre
+
+Se mantuvo la extensión 44 activa y se ejecutaron los daemons firmados
+de las revisiones `348aba0` y `12aeb94`. Estas pruebas usan también
+un target en memoria. Se amplió a 3 GiB para la prueba de tres volúmenes.
+
+* En APFS había dos volúmenes montados y otro desmontado. Con un archivo
+  abierto, el daemon rechazó la parada en 1,19 s. Se conservó el conjunto
+  de montajes. Al cerrar el archivo, la retirada terminó en 0,8 s. Tras
+  reconectar se verificaron los datos de ambos volúmenes y pasó la
+  comprobación del sistema de archivos del volumen principal.
+* Se cerró el target de un disco vacío de 512 MiB y se comprobó el error de
+  red en el log. El daemon atendió la señal de parada en 0,14 s y el disco
+  desapareció del registro sin llamar a `diskutil` para montar ni desmontar.
+* Se comprobó en el equipo de pruebas que la consulta de actividad de la
+  app distinguía un controlador libre de otro con el daemon y un disco.
+  Las decisiones de espera y rechazo se probaron con dobles. No se
+  instaló ni se eliminó un agente real de inicio de sesión.
+* En otro formato APFS se escribieron doce archivos con huecos y zonas
+  solapadas dentro de cada archivo. Doce hilos hicieron 528 escrituras
+  entre 1 y 2.097.153 bytes, con lecturas intercaladas. Un modelo en RAM
+  dio el SHA256 esperado de cada archivo. Se cotejaron unos 192 MiB al
+  terminar y después de retirar, reconectar y remontar el disco.
+* Se mantuvieron estos doce archivos mientras se repetía la carga de
+  ocho escritores con cada uno de los cinco fallos, dos muertes del
+  daemon y una pausa de 75 s. Las ocho veces se verificaron los veinte
+  archivos tras reconectar y remontar. Las ocho comprobaciones de APFS
+  terminaron con código 0. Durante la pausa el contador de escrituras
+  del volumen de datos de arranque avanzó 1.855.488 bytes entre las
+  muestras de la prueba. Las 42 consultas a `launchd` de ese intervalo
+  respondieron en 31 ms o menos.
+
 ## Cómo comprobar las trazas
 
 Para una ejecución sin interrupciones se usa `scripts/check-trace.py`.
@@ -77,6 +109,16 @@ CDB, solicitud y finalización. Los hashes de los ficheros de traza
 coincidieron en los dos equipos. La traza comprueba los eventos del dext.
 La comprobación de contenido se hizo por separado.
 
+Al ampliar la serie hasta 63 ficheros, incluidos el primer ensayo en
+solo lectura sobre almacenamiento físico y los ensayos de cierre, se
+contabilizaron 116.935 recepciones y otras tantas finalizaciones, sin
+huecos ni duplicados. Hubo 38 vencimientos y 27 avisos tardíos con la
+misma secuencia e identificador de tarea que un vencimiento anterior.
+Las diez tareas abiertas al terminar una de las trazas de pausa pasaron
+al proceso siguiente. Cada una tuvo una extracción, una respuesta y una
+finalización. El verificador individual mantiene ese fichero como
+incompleto.
+
 ## Almacenamiento físico
 
 El descubrimiento confirmó el portal y el nombre de la LUN de prueba.
@@ -88,4 +130,40 @@ En la primera prueba del daemon en solo lectura el sistema denegó las
 reconexiones TCP por política de red. El contador de escrituras quedó a
 cero. La parada intentó desmontar y luego montar un disco sin particiones
 ni volúmenes montados, con dos esperas de 60 s. El ensayo se interrumpió.
-Queda pendiente validar el reset y las escrituras sobre la LUN exclusiva.
+
+En el segundo ensayo se volvió a verificar la identidad, se observaron
+24 lecturas y cero escrituras y el equipo denegó de nuevo la reconexión
+TCP antes de enviar el SYN. Con el daemon de `12aeb94` la retirada del
+disco vacío tardó 0,63 s. El registro de Red local no encontraba el
+identificador de aplicación para el UUID del proceso de la sesión SSH.
+Al abrir el daemon firmado con LaunchServices, el sistema identificó
+su bundle y solicitó el permiso de Red local. Queda pendiente comprobar
+el reset y ensayar las escrituras sobre la LUN exclusiva.
+
+## Respuesta tardía al retirar un disco sin conexión
+
+En este segundo ensayo y en la reproducción con el target en memoria,
+el dext completó un `TEST UNIT READY` durante la retirada. Después el
+daemon cerró la sesión y devolvió el fallo del mismo sondeo. El dext
+rechazó esa respuesta. Las secuencias 117.000 y 117.062 tienen una sola
+finalización cada una. Se mantiene el error `ResponseNotFound` en la
+verificación de las 65 trazas. Los dos reintentos recibieron
+`TargetRefused`. En conjunto fueron 117.063 recepciones, 117.061
+finalizaciones y dos rechazos. Los 65 hashes de traza coincidieron.
+
+El cambio de orden de `eb7350a` pasó la prueba con un sondeo en espera
+y una lectura perdida usando libiscsi y el target en memoria. Sigue
+pendiente reproducir ese cierre con el dext y el daemon corregido.
+
+## Pruebas sin la extensión
+
+En `d499f8a` pasaron 46 pruebas Swift de host, incluidas las de
+desmontaje, cierre y escritura concurrente de trazas. En el equipo de
+pruebas se ejecutaron los 13 casos de `LiveSessionTests` con libiscsi y
+el target en memoria. Allí solo había Command Line Tools. Se compilaron
+los mismos métodos de prueba con `swiftc` y un adaptador de aserciones
+en lugar del ejecutor de XCTest.
+
+Para cada grupo pasaron una ejecución normal, una con AddressSanitizer
+y cinco con ThreadSanitizer, sin avisos. Esto no identifica la carrera
+observada en una revisión anterior cuyo informe no se conservó.

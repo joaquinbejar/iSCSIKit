@@ -12,7 +12,7 @@ Los números 5.x remiten a `docs/STATUS-2026-12-27.md`.
 2. Un slot no se reutiliza hasta que `ParallelTaskCompletion` ha retornado.
 3. Una respuesta solo vale si coinciden `clientEpoch`, `targetID`, `taskID` y `seq`.
 4. Toda tarea tiene plazo. Al vencer se **decide** su final, aunque el daemon no responda. Se **ejecuta** en ese momento si está en `pending` o `inFlight`; si una llamada nuestra al kernel la tiene ocupada (`admitting`, `dequeuing`), cuando esa llamada retorna.
-5. Una escritura dada por fallida puede ejecutarse todavía en el NAS, pero **nunca después de una orden posterior**. Ver «Escrituras de resultado incierto».
+5. Una escritura dada por fallida puede ejecutarse todavía en el NAS. Su orden respecto a la siguiente sesión depende de que el target cumpla el reset que confirma. Ver «Escrituras de resultado incierto».
 6. En la ruta de E/S no hay `SetProperties`, `fsync`, `print` ni reconexiones síncronas.
 
 Estados: `free -> admitting -> pending -> dequeuing -> inFlight -> completing -> free`.
@@ -31,7 +31,7 @@ Desde `pending` o `inFlight`, el plazo, la desconexión del daemon y el aborto l
 | 6 | Cliente y callback retenidos; aviso diferido hasta después de retornar | 5 | 5.7 |
 | 7 | Daemon: sin reconexión automática de libiscsi. Se cancela todo, se cierra y se abre sesión nueva con el **mismo ISID**, fuera del callback y en una cola por sesión | 4 | 5.6, 5.14, 5.15 |
 | 8 | Daemon: un fallo de `completeTask` se registra y se trata; no se descarta | 4, 7 | 5.17 |
-| 9 | Plazo por tarea en el dext con `fTimeoutInMilliSec`; si es cero, un valor por defecto. Aviso al daemon para invalidar la sesión. Por decidir: cuánto se espera esa confirmación en una escritura si el daemon está vivo pero no responde (reglas 4 y 5) | 5, 7 | 5.2 |
+| 9 | Plazo por tarea con `fTimeoutInMilliSec` o su valor por defecto. El dext da 10 s de margen al daemon y le retira el acceso si la tarea entregada sigue pendiente | 5, 7 | 5.2 |
 | 10 | Abortos y resets devuelven `FUNCTION_REJECTED`; la cancelación real queda para después | 5 | 5.3 |
 | 11 | Traza en cola propia, limitada y con descarte contado; sin `print` por tarea | 1 | 5.5 |
 | 12 | Controlador por software y `UserCopyDataBuffer` en macOS 27.3 o posterior; ruta actual en versiones anteriores | 5 | posible origen del panic A |
@@ -41,9 +41,9 @@ Los commits 4 a 6 cambian protocolo y dext: se publican juntos en una build. El 
 
 ## Escrituras de resultado incierto
 
-Finalizar una tarea exactamente una vez en el Mac no dice cuántas veces la ejecuta el NAS: puede ser cero o una, y puede ocurrir después de haber dado el error. Eso no se puede evitar desde el iniciador si el NAS no responde. Lo que se garantiza es el orden:
+El NAS puede ejecutar una escritura después de que el Mac haya dado un error. El iniciador toma estas medidas para preservar el orden entre sesiones.
 
-1. Una orden enviada no se reenvía nunca.
+1. El daemon no vuelve a enviar una orden que ya entregó a la sesión. El kernel puede emitir otra tarea como reintento.
 2. Perdida una orden, no sale ninguna más hacia ese target hasta completar un login nuevo.
 3. La conexión anterior se corta con RST (`SO_LINGER` a cero y `disconnectx`): lo que quedaba en el buffer de envío se descarta, también si el proceso muere.
 4. El login repite el ISID, así que un target conforme elimina la sesión anterior.
@@ -71,6 +71,37 @@ Las tareas que el daemon no llegó a recoger esperan al siguiente hasta 40 s, o 
 `free -> claimed -> published -> removing -> free`, o `stuck` si el vaciado no acaba en 30 s o la retirada falla. Un id en `stuck` no admite tareas ni se reutiliza, tampoco para la misma LUN; solo otra retirada con éxito lo libera.
 
 **Fuera de este plan:** retirar el disco cuando muere el daemon (5.9) y los anillos de memoria compartida. Lo segundo es rendimiento, no corrección.
+
+## Parada ordenada
+
+El daemon comprueba los montajes con `MNT_NOWAIT` y sigue en IOKit los
+volúmenes APFS que cuelgan de cada dispositivo SCSI. Para un disco vacío
+y sin uso evita llamar a `diskutil`. Un volumen ocupado o un dispositivo
+en uso impiden retirar los targets. Si el desmontaje queda a medias,
+intenta restaurar solo los volúmenes que estaban montados y conservan
+tanto el nombre BSD como el identificador de registro. Un fallo de
+restauración queda en el log. El daemon sigue atendiendo las sesiones.
+
+| Fase | Espera máxima programada para todos los discos |
+|---|---|
+| Desmontaje | 90 s en total, hasta 60 s por disco |
+| Restauración tras un fallo | 20 s |
+| Cierre de la entrada de tareas y de las sesiones | 5 s |
+| Retirada de targets tras un desmontaje correcto | 35 s |
+| Escritura final de trazas y salida | 5 s y 2 s |
+
+Desde `eb7350a`, tras el desmontaje, se deja de recoger trabajo y se
+devuelven las órdenes que cada sesión ya había recogido. La retirada
+empieza después. El dext cierra lo que aún esté pendiente en su tabla.
+Si el daemon tarda más de 5 s en cerrar las colas, sale con código 75
+para que el siguiente proceso se haga cargo. No marca la traza como
+completa en ese caso.
+
+Estos límites cubren las esperas controladas por el daemon. Una llamada al
+sistema que no retorna puede excederlos. El agente tiene 180 s de margen
+en `launchd`. Si se pide quitarlo desde la app, esta primero envía
+`SIGTERM` al servicio del usuario y verifica la ausencia de clientes y
+dispositivos en el controlador antes de cancelar el registro.
 
 ## Pruebas deterministas
 
