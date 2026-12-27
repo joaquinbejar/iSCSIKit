@@ -2,6 +2,7 @@
 // small model. No driver, no clock, no threads.
 #include "../../Dext/TargetTable.h"
 #include "../../Dext/TaskTable.h"
+#include "../../Dext/TransferLimits.h"
 
 #include <cstdio>
 #include <cstdlib>
@@ -684,8 +685,24 @@ static void refusedTimerDoesNotStopTheDeadlines()
     CHECK(ticker.wantsArm(true));
 }
 
+static void bufferLimits()
+{
+    const auto dma = TransferLimits::forController(false);
+    const auto software = TransferLimits::forController(true);
+    CHECK(dma.segments == 1 && dma.bytes == 16384);
+    CHECK(software.segments > 1 && software.bytes == 1024 * 1024);
+    CHECK(dma.fits(16384, 16384) && !dma.fits(16385, 1048576));
+    for (uint64_t size : {512, 16384, 16896, 65536, 262144, 1048576}) {
+        CHECK(software.fits(size, size));
+        CHECK(software.fits(size, size + 4096));
+        CHECK(!software.fits(size, size - 1));
+    }
+    CHECK(!software.fits(1048577, 1048577));
+}
+
 int main()
 {
+    bufferLimits();
     normalAndDuplicateResponse();
     staleResponseAfterIdReuse();
     foreignResponse();
@@ -709,6 +726,6 @@ int main()
     failedCreationAndRefusals();
     refusedTimerDoesNotStopTheDeadlines();
     size_t distinct = explore(false), reused = explore(true);
-    std::printf("TaskTable: 22 cases, %zu + %zu states explored, all invariants hold\n",
+    std::printf("TaskTable: 23 cases, %zu + %zu states explored, all invariants hold\n",
                 distinct, reused);
 }

@@ -23,6 +23,7 @@
 #include "iSCSIKitProtocol.h"
 #include "TargetTable.h"
 #include "TaskTable.h"
+#include "TransferLimits.h"
 
 #define LOG(fmt, ...) os_log(OS_LOG_DEFAULT, "iSCSIKitDext: " fmt, ##__VA_ARGS__)
 
@@ -32,14 +33,6 @@ static_assert(kMaxTaskCount == ISCSIKIT_MAX_TASKS, "protocol header out of sync"
 // that call has returned here and freed the slot. Twice the task count means it
 // always finds room.
 static constexpr uint32_t kSlotCount = 2 * kMaxTaskCount;
-// Max bytes per task. Kept in lockstep with the daemon's dequeue/complete
-// buffers (ISCSIKIT_MAX_TRANSFER) so a single struct round trip always fits.
-// A larger transfer amortizes the fixed per-task dext<->daemon IPC cost over
-// more data: at ~10 ms/op that overhead dominated when tasks were 16 KiB.
-static constexpr uint64_t kMaxTransferSize = ISCSIKIT_MAX_TRANSFER;
-// Largest transfer one task can carry: one physically contiguous page (see
-// the constraints in UserInitializeController).
-static constexpr uint64_t kMaxTaskBytes = 16384;
 
 // Used when the kernel gives a task no timeout of its own.
 static constexpr uint32_t kDefaultTimeoutMs = 60000;
@@ -91,6 +84,7 @@ static uint64_t nowNs()
 }  // namespace
 
 struct iSCSIKitDext_IVars {
+    iscsikit::TransferLimits limits;  // fixed at controller initialization
     IOLock * lock;  // guards everything below except the queues and the timer
     // Retained from connect until its Stop, even after being cut off: a new
     // daemon is accepted only once the old one's connection is really gone.
@@ -953,9 +947,10 @@ kern_return_t iSCSIKitDext::DaemonCompleteTask(uint64_t epoch, const void * byte
 
     // The byte count goes straight up to the syscall: never more than was
     // requested, and for a read never more than was really copied.
-    uint64_t transferred = reply.bytesTransferred;
+    const uint64_t transferred = reply.bytesTransferred;
     if (transferred > p.task.fRequestedTransferCount) {
-        transferred = p.task.fRequestedTransferCount;
+        completeSlot(this, ivars, slot, makeFailure(p.task, kSCSITaskStatus_No_Status));
+        return kIOReturnSuccess;
     }
     if (p.task.fTransferDirection == kISCSIKitRead && transferred > 0) {
         if (p.address == 0 || transferred > p.length ||
@@ -1058,7 +1053,9 @@ kern_return_t IMPL(iSCSIKitDext, UserDoesHBAPerformDeviceManagement)
 
 kern_return_t IMPL(iSCSIKitDext, UserGetDMASpecification)
 {
-    *maxTransferSize = kMaxTransferSize;
+    // The DMA specification can be requested before initialization. The
+    // smaller legacy limit is applied through the controller constraints.
+    *maxTransferSize = ISCSIKIT_MAX_TRANSFER;
     *alignment = 4;
     *numAddressBits = 64;
     *segmentType = kDMAOutputSegmentHost64;
@@ -1081,47 +1078,49 @@ kern_return_t IMPL(iSCSIKitDext, UserInitializeController)
     // There is no hardware behind this controller. Saying so (27.3 and later)
     // makes the kernel skip the DMA mapping of every task, which we never used
     // and whose failure path can panic it. Only honoured from this method.
+    bool software = false;
     if (__builtin_available(driverkit 27.3, *)) {
         OSDictionary * properties = OSDictionary::withCapacity(1);
         if (!properties) {
             return kIOReturnNoMemory;
         }
-        properties->setObject(kIOPropertySoftwareIOKey, kOSBooleanTrue);
-        kern_return_t set = UserSetHBAProperties(properties);
+        kern_return_t set = properties->setObject(kIOPropertySoftwareIOKey, kOSBooleanTrue)
+            ? UserSetHBAProperties(properties) : kIOReturnNoMemory;
         properties->release();
         LOG("software controller: 0x%x", set);
         if (set != kIOReturnSuccess) {
             return set;
         }
+        software = true;
     }
+    ivars->limits = iscsikit::TransferLimits::forController(software);
+    const auto limits = ivars->limits;
 
     OSDictionary * constraints = OSDictionary::withCapacity(8);
     if (!constraints) {
         return kIOReturnNoMemory;
     }
 
-    auto setNumber = [&](const char * key, uint64_t value) {
+    auto setNumber = [](OSDictionary * dict, const char * key, uint64_t value) {
         OSNumber * number = OSNumber::withNumber(value, 64);
-        if (number) {
-            constraints->setObject(key, number);
-            number->release();
+        if (!number) {
+            return false;
         }
+        bool ok = dict->setObject(key, number);
+        number->release();
+        return ok;
     };
 
-    // SCSIUserParallelTask carries a single fBufferIOVMAddr and no
-    // scatter-gather list, and a virtual controller has no DART to make a
-    // multi-page user buffer IOVM-contiguous. Allowing more than one segment
-    // made every request larger than one page fail with EIO before it ever
-    // reached the dext (build 25/26). So a task is bounded by one physically
-    // contiguous page: 16 KiB on Apple Silicon. Throughput has to come from
-    // queue depth (kMaxTaskCount tasks in flight), not from bigger tasks.
-    setNumber(kIOMaximumSegmentCountReadKey, 1);
-    setNumber(kIOMaximumSegmentCountWriteKey, 1);
-    setNumber(kIOMaximumSegmentByteCountReadKey, kMaxTaskBytes);
-    setNumber(kIOMaximumSegmentByteCountWriteKey, kMaxTaskBytes);
-    setNumber(kIOMinimumSegmentAlignmentByteCountKey, 4);
-    setNumber(kIOMaximumSegmentAddressableBitCountKey, 64);
-    setNumber(kIOMinimumHBADataAlignmentMaskKey, 0xFFFFFFFFFFFFFFFF);
+    if (!setNumber(constraints, kIOMaximumSegmentCountReadKey, limits.segments) ||
+        !setNumber(constraints, kIOMaximumSegmentCountWriteKey, limits.segments) ||
+        !setNumber(constraints, kIOMaximumSegmentByteCountReadKey, limits.bytes) ||
+        !setNumber(constraints, kIOMaximumSegmentByteCountWriteKey, limits.bytes) ||
+        !setNumber(constraints, kIOMinimumSegmentAlignmentByteCountKey, 4) ||
+        !setNumber(constraints, kIOMaximumSegmentAddressableBitCountKey, 64) ||
+        !setNumber(constraints, kIOMinimumHBADataAlignmentMaskKey, UINT64_MAX)) {
+        constraints->release();
+        return kIOReturnNoMemory;
+    }
 
     kern_return_t ret = UserReportHBAConstraints(constraints);
     constraints->release();
@@ -1129,27 +1128,15 @@ kern_return_t IMPL(iSCSIKitDext, UserInitializeController)
         return ret;
     }
 
-    // The per-command transfer ceiling is NOT taken from the constraints
-    // dictionary: the SDK states UserReportHBAConstraints ignores
-    // kIOMaximumByteCount{Read,Write}Key and that they must be set as
-    // properties on the dext. Without them the kernel keeps its default
-    // (16 KiB) regardless of the segment byte count, which is exactly the
-    // flat ~2 MiB/s at every I/O size measured with kMaxTransferSize = 1 MiB.
-    OSDictionary * limits = OSDictionary::withCapacity(2);
-    if (!limits) {
+    // UserReportHBAConstraints ignores the per-command byte limits.
+    OSDictionary * properties = OSDictionary::withCapacity(2);
+    if (!properties) {
         return kIOReturnNoMemory;
     }
-    auto setLimit = [&](const char * key, uint64_t value) {
-        OSNumber * number = OSNumber::withNumber(value, 64);
-        if (number) {
-            limits->setObject(key, number);
-            number->release();
-        }
-    };
-    setLimit(kIOMaximumByteCountReadKey, kMaxTaskBytes);
-    setLimit(kIOMaximumByteCountWriteKey, kMaxTaskBytes);
-    ret = SetProperties(limits);
-    limits->release();
+    ret = setNumber(properties, kIOMaximumByteCountReadKey, limits.bytes) &&
+          setNumber(properties, kIOMaximumByteCountWriteKey, limits.bytes)
+        ? SetProperties(properties) : kIOReturnNoMemory;
+    properties->release();
     if (ret != kIOReturnSuccess) {
         LOG("SetProperties(max byte count) failed: 0x%x", ret);
     }
@@ -1167,15 +1154,18 @@ kern_return_t IMPL(iSCSIKitDext, UserStartController)
 // Fetches the task's data buffer, and for a write copies the payload out. Only
 // legal inside UserProcessParallelTask. On failure the slot keeps whatever was
 // obtained; completeSlot releases it.
-static kern_return_t fillPayload(iSCSIKitDext * dext, TaskPayload & p)
+static kern_return_t fillPayload(iSCSIKitDext * dext, TaskPayload & p, iscsikit::TransferLimits limits)
 {
     const SCSIUserParallelTask & task = p.task;
     const uint64_t requested = task.fRequestedTransferCount;
-    if (task.fTransferDirection == kISCSIKitNoData || requested == 0) {
+    if (requested > limits.bytes) {
+        return kIOReturnMessageTooLarge;
+    }
+    if (requested == 0) {
         return kIOReturnSuccess;
     }
-    if (requested > kMaxTransferSize) {
-        return kIOReturnMessageTooLarge;
+    if (task.fTransferDirection != kISCSIKitRead && task.fTransferDirection != kISCSIKitWrite) {
+        return kIOReturnBadArgument;
     }
     kern_return_t ret;
     // Same contract: a buffer we own and release before completing the task.
@@ -1193,7 +1183,7 @@ static kern_return_t fillPayload(iSCSIKitDext * dext, TaskPayload & p)
     }
     p.address = p.map->GetAddress();
     p.length = p.map->GetLength();
-    if (p.address == 0 || p.length < requested) {
+    if (p.address == 0 || !limits.fits(requested, p.length)) {
         return kIOReturnUnderrun;
     }
     if (task.fTransferDirection == kISCSIKitWrite) {
@@ -1296,7 +1286,7 @@ kern_return_t IMPL(iSCSIKitDext, UserProcessParallelTask)
     slot->payload.task = parallelRequest;
     completion->retain();
     slot->payload.completion = completion;
-    kern_return_t ret = fillPayload(this, slot->payload);
+    kern_return_t ret = fillPayload(this, slot->payload, ivars->limits);
     if (ret != kIOReturnSuccess) {
         LOG("task %llu: no data buffer: 0x%x", taskID, ret);
         IOLockLock(ivars->lock);

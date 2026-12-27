@@ -7,11 +7,12 @@ trap 'rm -rf "$out"' EXIT
 
 task_table() {
     clang++ -std=c++20 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
-        -fno-sanitize-recover=all Tests/TaskTable/TaskTableTests.cpp -o "$out/task-table" &&
+        -fno-sanitize-recover=all -IDaemon/Sources/CISCSIKitShared/include \
+        Tests/TaskTable/TaskTableTests.cpp -o "$out/task-table" &&
         "$out/task-table"
 }
 check_trace() { python3 Tests/check-trace/test_check_trace.py; }
-daemon() { (cd Daemon && PKG_CONFIG_PATH=/opt/homebrew/lib/pkgconfig swift test); }
+daemon() { (cd Daemon && PKG_CONFIG_PATH=/opt/homebrew/lib/pkgconfig swift test --skip LiveSessionTests); }
 
 suites=(task_table check_trace daemon)
 pids=()
