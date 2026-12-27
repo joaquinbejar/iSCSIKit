@@ -1,8 +1,9 @@
 # Plan: ciclo de vida de las tareas
 
-Aprobado el 2026-12-27. Hechos en código los commits 1 a 12; del 13 falta la documentación desfasada.
-Después se han hecho dos revisiones más; la última es la build 43 (protocolo 3).
-Pruebas: `scripts/run-tests.sh`.
+Aprobado el 2026-12-27. Los cambios 1 a 12 están implementados. La build 44
+mantiene el protocolo 3 y admite hasta 1 MiB por tarea con E/S por software.
+Las [pruebas con el driver](VALIDATION-44.md) se documentan aparte.
+Para las pruebas locales sin red, ejecutar `scripts/run-tests.sh`.
 Los números 5.x remiten a `docs/STATUS-2026-12-27.md`.
 
 ## Reglas que debe cumplir el diseño
@@ -47,7 +48,7 @@ Finalizar una tarea exactamente una vez en el Mac no dice cuántas veces la ejec
 3. La conexión anterior se corta con RST (`SO_LINGER` a cero y `disconnectx`): lo que quedaba en el buffer de envío se descarta, también si el proceso muere.
 4. El login repite el ISID, así que un target conforme elimina la sesión anterior.
 5. Con `allowWrites`, tras cada login se envía LOGICAL UNIT RESET y se exige su confirmación antes de servir nada. Si el target no la da, el login falla y no se escribe.
-6. Con el daemon congelado, el dext lo desconecta y falla sus tareas. No admite otro daemon hasta que ese proceso desaparece; el nuevo empieza por los pasos 4 y 5.
+6. Si vence una escritura ya entregada al daemon, el dext lo desconecta y falla sus tareas. Solo admite otro daemon cuando el proceso anterior desaparece. El nuevo empieza por los pasos 4 y 5. Una tarea que vence antes de ser entregada se cierra sin desconectar al daemon.
 
 El reset termina las órdenes de **todos** los iniciadores: la LUN no puede ser compartida.
 El paso 5 depende de que el NAS cumpla lo que confirma. En el ASUSTOR está sin comprobar.
@@ -103,4 +104,4 @@ Se ejecutan en el Mac de desarrollo: sin cargar el driver, sin red y sin LUN. No
 
 **`check-trace.py`:** exige cada paso una sola vez, en un orden posible, y las marcas de inicio y fin de captura (`--no-end` para un daemon vivo o matado). Trazas fijas correcta, con paso ausente, con finalización doble, con `STUCK` y con eventos perdidos. Solo la primera sale con cero. `--allow-failures` acepta además fallos registrados y bien cerrados, para la inyección de fallos.
 
-**Lo que estas pruebas no cubren:** el puente de DriverKit, el comportamiento real de libiscsi con el NAS y APFS. Eso exige el StudioM4, con autorización expresa y en el orden de la sección 6 del informe.
+**Pruebas de integración.** Las pruebas locales no cargan DriverKit ni abren conexiones. Las sesiones con libiscsi y las pruebas de volumen se ejecutan en el equipo de pruebas. Hay que validar por separado el comportamiento del almacenamiento físico.

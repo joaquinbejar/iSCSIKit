@@ -57,12 +57,12 @@ it against the target with libiscsi's raw passthrough, and completes it back
 
 ## Status
 
-Verified end to end on Apple Silicon macOS 26 with a notarized build against
-an ASUSTOR NAS (mutual CHAP): the driver loads, the daemon opens it, and the
-LUN appears as a disk. Reads work through the whole stack. Formatting with
-`diskutil eraseDisk` still receives zero-filled write payloads in the dext,
-although a raw-device write delivered nonzero data. The daemon therefore
-keeps read-only access enabled by default.
+**Read only by default.** On macOS 27.3.1, notarized build 44 completed
+repeated APFS formats and verified concurrent reads and writes against an
+in-memory iSCSI target. The test included network faults and reconnects.
+See the [validation record](docs/VALIDATION-44.md) for scope and limits.
+The [macOS 26 investigation](docs/WRITE-PATH-INVESTIGATION.md) covers the
+older controller path.
 
 - [x] Discovery, login, CHAP and mutual CHAP, multi-session, reconnection,
       sleep/wake, configuration UI, launchd login agent
@@ -72,20 +72,13 @@ keeps read-only access enabled by default.
       in [docs/SIGNING.md](docs/SIGNING.md)
 - [x] Read-only enforcement: default-deny CDB allowlist with service-action
       checks, DATA PROTECT sense for anything else
-- [ ] **Writes and formatting**: on Apple Silicon macOS 26, the measured
-      `diskutil eraseDisk` writes arrived zero-filled, while a raw
-      `dd` to `/dev/rdiskN` delivered nonzero payload
-      ([docs/WRITE-PATH-INVESTIGATION.md](docs/WRITE-PATH-INVESTIGATION.md)),
-      reported to Apple as **FB24799838**, DTS **22255765**. Validation on
-      macOS 27 remains pending.
-- [ ] Larger tasks are not possible: `SCSIUserParallelTask` carries a single
-      buffer address and a virtual controller has no DART, so a task is one
-      16 KiB page and throughput comes from queue depth
-      ([docs/BENCHMARKS.md](docs/BENCHMARKS.md))
+- [x] Transfers up to 1 MiB with software I/O. The older DMA path retains
+      its single segment of 16 KiB.
+- [ ] Production use and recovery across different storage appliances
 
-> **Warning**: pre-alpha storage software. Do not point it at data you care
-> about, and never connect a second initiator to a LUN that is already
-> mounted elsewhere — block devices without a cluster filesystem corrupt.
+> **Warning**. Use only disposable, exclusive LUNs. Enabling writes applies
+> to every configured target. Each writable login requires a confirmed
+> LOGICAL UNIT RESET, which can abort commands from other initiators.
 
 ## Install a prebuilt app
 
@@ -98,12 +91,10 @@ the signatures and entitlements of any build.
 
 ## Performance
 
-Sequential throughput over gigabit: the transport reaches ~83 MiB/s read /
-~50 MiB/s write. Through the driver, each task is one 16 KiB page (a
-SCSIControllerDriverKit limit for virtual controllers), so throughput scales
-with tasks in flight: a single raw `dd` stream gets ~9.7 MB/s, eight
-concurrent readers ~47 MB/s. Full tables and analysis in
-[docs/BENCHMARKS.md](docs/BENCHMARKS.md).
+The [historical benchmarks](docs/BENCHMARKS.md) cover gigabit Ethernet
+and a driver limited to 16 KiB per command. Build 44 issued 1 MiB reads
+and writes in the in-memory test. Network throughput needs a separate
+measurement on the same hardware and workload.
 
 ## Requirements
 
@@ -189,24 +180,22 @@ iscsikitd serve \
 # Ctrl-C unregisters the targets and logs out cleanly.
 ```
 
-While `serve` runs it also handles the ugly parts for you:
-
-- **Transport errors** trigger one transparent reconnect + retry per task
-  (`iscsi_force_reconnect_sync`), so a flaky switch doesn't surface as an
-  I/O error to the filesystem.
-- **Sleep/wake**: the daemon subscribes to IOKit power notifications, never
-  vetoes sleep, and force-reconnects every session when the system wakes.
+On a transport error the daemon closes the session and fails outstanding
+commands. The kernel may retry them. The daemon never resends an issued
+command and requires a fresh login before sending more. A lost response
+leaves the outcome of the original write uncertain. Waking from sleep
+also resets each session.
 
 ### Managing targets from the app
 
 The app persists a target list and supervises the daemon for you:
 
 1. Add targets in the **Targets** panel (name + iSCSI URL).
-2. Point the **Daemon** panel at your `iscsikitd` binary (defaults to
-   `/opt/homebrew/bin/iscsikitd`).
-3. **Connect All** launches `iscsikitd serve` with every configured target;
-   the panel shows the live daemon log. **Disconnect** sends SIGINT, which
-   unregisters the targets and logs out.
+2. The app uses the bundled daemon by default. The **Daemon** panel also
+   accepts a development binary.
+3. **Connect All** launches `iscsikitd serve` with the shared configuration.
+   **Disconnect** requests an orderly unmount. If a volume is busy, close
+   the files using it and try again.
 4. **Install Login Agent** registers the bundled daemon as a launchd agent
    (`SMAppService`): sessions survive quitting the app and reconnect at
    login. The agent runs `iscsikitd serve --config`, reading the same target

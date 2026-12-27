@@ -1,5 +1,15 @@
 # Benchmarks
 
+## Transfer size in build 44
+
+On macOS 27.3.1 the software controller advertised 256 segments and a
+1 MiB maximum request. During an APFS workload of eight 8 MiB files, the
+trace included 64 successful 1 MiB writes and 64 successful 1 MiB reads.
+The [test target](VALIDATION-44.md) used memory on the same machine.
+Use the numbers below only for the older gigabit setup.
+
+## Historical setup
+
 Sequential throughput of the ASUSTOR AS6508T LUN (4 TB, mutual CHAP) over
 gigabit Ethernet, Apple Silicon, macOS 26.6. Two layers are measured
 separately so the cost of each is visible:
@@ -47,15 +57,13 @@ explicitly bypasses that policy.
 
 ## Reading the numbers
 
-**A task is one page, and that is a framework limit.** `SCSIUserParallelTask`
-carries a single `fBufferIOVMAddr` and no scatter-gather list; a virtual
-controller has no DART to make a multi-page user buffer IOVM-contiguous.
-Declaring more than one segment per command (builds 25/26) made every request
-larger than one page fail with EIO in the kernel before it reached the dext.
-So the dext reports one segment of 16 KiB (one Apple Silicon page), and the
-kernel breaks larger requests into 16 KiB tasks.
+**The controller configuration matters.** With multiple segments in builds
+25 and 26, requests larger than one page failed with EIO before reaching
+the dext. Subsequent builds advertised one segment of 16 KiB. Build 44
+retains that limit on the legacy path. The larger limit applies only
+after the controller successfully enables software I/O.
 
-**Throughput therefore comes from tasks in flight.** The serial pump waited
+**Queue depth in the earlier builds.** The serial pump waited
 for each command (~1.7 ms round trip including two IOKit calls), which capped
 everything at ~130 tasks/s. The async pump keeps as many commands outstanding
 as the kernel hands it: one `dd` on the raw device is inherently queue depth 1
@@ -65,7 +73,7 @@ flight and 47 MB/s, over half the transport ceiling, with the per-task IPC
 now at 0.05 ms. Filesystem reads with read-ahead and multiple processes
 behave like the second case, not the first.
 
-Direct transport writes succeed and verify. The failing formatting writes
+Direct transport writes succeeded and verified. The failing macOS 26 formatting writes
 already contain zeros when inspected in the dext, before the daemon or
 iSCSI transport sees them. The raw-versus-formatting difference narrows the
 investigation to how the storage stack supplies outbound data to the dext;
