@@ -244,7 +244,7 @@ public final class Initiator {
 
     /// Turns a finished libiscsi task into a RawResult, or throws when the
     /// status is a transport sentinel rather than a SCSI status.
-    private static func makeResult(task: UnsafeMutablePointer<scsi_task>, status rawStatus: Int32,
+    static func makeResult(task: UnsafeMutablePointer<scsi_task>, status rawStatus: Int32,
                                    direction: TransferDirection) throws -> RawResult {
         // libiscsi task status is a full Int32: SCSI status bytes (0x00 GOOD,
         // 0x02 CHECK CONDITION, …) fit a byte, but the transport sentinels
@@ -257,8 +257,10 @@ public final class Initiator {
         }
         let status = UInt8(rawStatus)
 
+        // On CHECK CONDITION libiscsi stores the raw sense in `datain`; only a
+        // GOOD read carries data there.
         var dataIn = Data()
-        if direction == .read, task.pointee.datain.size > 0, let base = task.pointee.datain.data {
+        if direction == .read, status == UInt8(SCSI_STATUS_GOOD.rawValue), task.pointee.datain.size > 0, let base = task.pointee.datain.data {
             dataIn = Data(bytes: base, count: Int(task.pointee.datain.size))
         }
 
