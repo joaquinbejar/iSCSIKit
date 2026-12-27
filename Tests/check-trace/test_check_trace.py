@@ -164,5 +164,56 @@ class CheckTrace(unittest.TestCase):
         self.assertEqual(self.run_on(abort, "--allow-failures")[0], 0)
 
 
+class DextLifetimes(unittest.TestCase):
+    received = "t=1200 src=dext ev=Received seq=1 task=7 code=0x1 value=1048576 extra=0"
+    command = 't=1300 src=daemon ev=Command seq=1 task=7 cdb="WRITE(10) lba 80 blocks 2048"'
+    completed = "t=1400 src=dext ev=Completed seq=1 task=7 code=0x0 value=1048576 extra=2"
+    restart = START.replace("1000", "1500")
+
+    def run_logs(self, *files):
+        script = os.path.join(os.path.dirname(SCRIPT), "check-dext-lifetimes.py")
+        with tempfile.TemporaryDirectory() as directory:
+            paths = [os.path.join(directory, str(i)) for i in range(len(files))]
+            for path, lines in zip(paths, files):
+                with open(path, "w") as f:
+                    f.write("\n".join(lines) + "\n")
+            p = subprocess.run([sys.executable, script, *paths], capture_output=True, text=True)
+            self.assertEqual(p.stderr, "")
+            return p.returncode, p.stdout
+
+    def test_completion_recovered_from_ring_after_kill(self):
+        code, out = self.run_logs([START, self.received, self.command],
+                                  [self.received, self.completed, self.restart, END])
+        self.assertEqual(code, 0, out)
+        self.assertIn("received 1, completed 1", out)
+        self.assertIn("WRITE successful 1, max bytes 1048576, 1 MiB 1", out)
+
+    def test_replay_does_not_hide_duplicates_or_missing_data(self):
+        first = [START, self.received, self.command, self.completed]
+        for line in (self.completed, self.completed.replace("1400", "1401"), self.command,
+                     self.received.replace("seq=1", "seq=3"), self.completed.replace("task=7", "task=8")):
+            with self.subTest(line=line):
+                code, out = self.run_logs(first, [self.received, self.completed, line, self.restart, END])
+                self.assertEqual(code, 1, out)
+        for log in (first[:-1] + [END], first,
+                    [START, self.received, self.command, self.completed.replace("1048576", "16384"), END],
+                    [START, self.received, self.command.replace("2048", "32"), self.completed, END],
+                    [*first, self.completed.replace("Completed", "TargetRefused"), END],
+                    [*first, self.restart, END],
+                    [*first, "t=1500 src=daemon ev=Note dext ring overwrote 5 events", END]):
+            with self.subTest(log=log):
+                self.assertEqual(self.run_logs(log)[0], 1)
+
+    def test_read_failure_and_refusal_are_distinct_terminal_paths(self):
+        receive = self.received.replace("code=0x1", "code=0x2")
+        command = self.command.replace("WRITE", "READ")
+        failed = self.completed.replace("code=0x0 value=1048576 extra=2", "code=0xff value=0 extra=1")
+        refused = self.completed.replace("Completed", "TargetRefused").replace("seq=1", "seq=2")
+        code, out = self.run_logs([START, receive, command, failed,
+                                   receive.replace("seq=1", "seq=2"), refused, END])
+        self.assertEqual(code, 0, out)
+        self.assertIn("received 2, completed 1, refused 1, failed READ/WRITE 1", out)
+
+
 if __name__ == "__main__":
     unittest.main()
