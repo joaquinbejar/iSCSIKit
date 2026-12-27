@@ -15,6 +15,8 @@
 //  - A daemon response counts only if client epoch, target, task ID and seq all
 //    match: the kernel reuses task IDs.
 //
+// Zero-filled memory is a valid empty table.
+//
 // Not thread safe: the caller holds its lock around every call. Time is always
 // a parameter.
 #ifndef ISCSIKIT_TASK_TABLE_H
@@ -44,6 +46,7 @@ public:
         uint64_t seq = 0;
         uint64_t admittedAt = 0;
         uint64_t deadline = kNoDeadline;
+        bool delivered = false;  // the daemon holds the descriptor
         Payload payload = {};
     };
 
@@ -87,8 +90,8 @@ public:
 
     // MARK: Admission
 
-    // Reserves a slot in `admitting`; the caller fills slot->payload. Every
-    // admission must be followed by publish() or failAdmission().
+    // Reserves a slot in `admitting`; the caller fills slot->payload without the
+    // lock. Every admission must be followed by publish().
     AdmitResult admit(uint64_t targetID, uint64_t taskID, uint64_t seq, uint64_t now,
                       uint64_t deadline, Slot ** out)
     {
@@ -119,14 +122,12 @@ public:
     // the caller must complete it.
     Slot * publish(uint64_t seq) { return leaveBusy(seq, TaskState::admitting, TaskState::pending); }
 
-    // The task is refused through UserProcessParallelTask's own return value,
-    // so there is no completion: the slot is just freed.
-    void failAdmission(uint64_t seq)
+    // The dext could not serve the task (no buffer, no callback). nullptr while
+    // busy: publish() or endDequeue() hands it back.
+    Slot * fail(uint64_t seq)
     {
         Slot * slot = find(seq);
-        if (slot && slot->state == TaskState::admitting) {
-            *slot = Slot{};
-        }
+        return slot ? end(*slot, EndReason::failed) : nullptr;
     }
 
     // MARK: Daemon
@@ -152,7 +153,11 @@ public:
         if (slot && slot->state == TaskState::dequeuing && !delivered) {
             latch(*slot, EndReason::failed);
         }
-        return leaveBusy(seq, TaskState::dequeuing, TaskState::inFlight);
+        Slot * mine = leaveBusy(seq, TaskState::dequeuing, TaskState::inFlight);
+        if (slot && slot->state == TaskState::inFlight) {
+            slot->delivered = true;
+        }
+        return mine;
     }
 
     // nullptr: stale, duplicate or foreign response; drop it.
@@ -192,6 +197,17 @@ public:
             }
         }
         return next;
+    }
+
+    // True while any slot is in use.
+    bool active() const
+    {
+        for (const auto & slot : slots_) {
+            if (slot.state != TaskState::free_) {
+                return true;
+            }
+        }
+        return false;
     }
 
     // Next task the kernel aborted. Call until nullptr.

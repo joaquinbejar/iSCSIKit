@@ -5,8 +5,12 @@ import Foundation
 /// so the evidence survives a watchdog panic and reboot. Lines are
 /// `t=<uptime ns> src=<dext|daemon> ev=<name> seq=<n> task=<id> ...`; seq is
 /// the dext's per-task sequence number (task IDs and slots are reused).
-/// Only touched on the pump queue.
-final class TraceLog {
+/// Events may come from any thread; only `flush` touches the disk. Events past
+/// `capacity` between two flushes are dropped and counted, never waited for.
+final class TraceLog: @unchecked Sendable {
+    private static let capacity = 20_000
+    private let lock = NSLock()
+    private var dropped = 0
     private let handle: FileHandle?
     let path: String
     private var pending: [String] = []
@@ -22,34 +26,47 @@ final class TraceLog {
         FileManager.default.createFile(atPath: url.path, contents: nil)
         handle = try? FileHandle(forWritingTo: url)
         if handle == nil {
-            FileHandle.standardError.write(Data("trace log unavailable at \(url.path)\n".utf8))
+            logError("trace log unavailable at \(url.path)")
         }
     }
 
     static func now() -> UInt64 { clock_gettime_nsec_np(CLOCK_UPTIME_RAW) }
 
     func daemon(_ event: String, seq: UInt64, task: UInt64, _ detail: String = "") {
-        pending.append("t=\(Self.now()) src=daemon ev=\(event) seq=\(seq) task=\(task)"
+        append("t=\(Self.now()) src=daemon ev=\(event) seq=\(seq) task=\(task)"
                        + (detail.isEmpty ? "" : " " + detail))
     }
 
     func note(_ text: String) {
-        pending.append("t=\(Self.now()) src=daemon ev=Note \(text)")
+        append("t=\(Self.now()) src=daemon ev=Note \(text)")
     }
 
     func dext(_ e: ISCSIKitEvent) {
         let name = Self.eventName(e.type)
         let code = String(UInt32(e.code), radix: 16)
-        pending.append("t=\(e.timeNs) src=dext ev=\(name) seq=\(e.seq) task=\(e.taskID) code=0x\(code) value=\(e.value) extra=\(e.extra)")
+        append("t=\(e.timeNs) src=dext ev=\(name) seq=\(e.seq) task=\(e.taskID) code=0x\(code) value=\(e.value) extra=\(e.extra)")
     }
 
-    /// Writes everything buffered and fsyncs.
+    private func append(_ line: String) {
+        lock.withLock {
+            if pending.count < Self.capacity { pending.append(line) } else { dropped += 1 }
+        }
+    }
+
+    /// Writes everything buffered and fsyncs. One caller at a time.
     func flush() {
-        guard !pending.isEmpty, let handle else { pending.removeAll(); return }
-        let text = pending.joined(separator: "\n") + "\n"
-        pending.removeAll(keepingCapacity: true)
-        handle.write(Data(text.utf8))
-        fsync(handle.fileDescriptor)
+        var (lines, lost) = lock.withLock {
+            defer { pending.removeAll(keepingCapacity: true); dropped = 0 }
+            return (pending, dropped)
+        }
+        if lost > 0 { lines.append("t=\(Self.now()) src=daemon ev=Note trace buffer overwrote \(lost) events") }
+        guard !lines.isEmpty, let handle else { return }
+        do {
+            try handle.write(contentsOf: Data((lines.joined(separator: "\n") + "\n").utf8))
+            fsync(handle.fileDescriptor)
+        } catch {
+            logError("trace: \(error)")
+        }
     }
 
     static func eventName(_ type: UInt8) -> String {
@@ -68,6 +85,8 @@ final class TraceLog {
         case kISCSIKitEvResponseNotFound.rawValue: return "ResponseNotFound"
         case kISCSIKitEvCompleted.rawValue: return "Completed"
         case kISCSIKitEvDisconnectFailed.rawValue: return "DisconnectFailed"
+        case kISCSIKitEvDeadlineExpired.rawValue: return "DeadlineExpired"
+        case kISCSIKitEvClientFenced.rawValue: return "ClientFenced"
         default: return "Unknown\(type)"
         }
     }

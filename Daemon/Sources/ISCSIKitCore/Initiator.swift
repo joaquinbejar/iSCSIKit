@@ -152,10 +152,25 @@ public final class Initiator {
         try connect(portal: url.portal, target: url.target, lun: url.lun, chap: url.chap)
     }
 
-    /// Tears down the TCP session and logs in again. Used after network
-    /// errors and system wake.
-    public func reconnect() throws {
-        try check(iscsi_force_reconnect_sync(context))
+    /// Prepares a session for `SessionWorker`: a fixed ISID, so that logging in
+    /// again makes the target drop the previous session and everything it still
+    /// had queued, and no reconnect behind our back (libiscsi's own one sends
+    /// pending writes again). Call before `connect`.
+    public func prepareManagedSession(isid: UInt32, loginTimeout: Int32) throws {
+        try check(iscsi_set_isid_random(context, isid & 0xFF_FFFF, 0))
+        iscsi_set_noautoreconnect(context, 1)
+        try check(iscsi_set_timeout(context, loginTimeout))
+    }
+
+    /// Commands get no libiscsi timeout: the worker owns their deadlines.
+    public func disableTimeout() throws {
+        try check(iscsi_set_timeout(context, 0))
+    }
+
+    /// Pings the target. Returns how many pings are still unanswered.
+    public func ping() throws -> Int {
+        try check(iscsi_nop_out_async(context, nil, nil, 0, nil))
+        return Int(iscsi_get_nops_in_flight(context))
     }
 
     public func disconnect() {
@@ -217,6 +232,13 @@ public final class Initiator {
         public let sense: Data
         /// Bytes the target reported it did not transfer (underflow residual).
         public let residual: Int
+
+        public init(status: UInt8, dataIn: Data, sense: Data, residual: Int) {
+            self.status = status
+            self.dataIn = dataIn
+            self.sense = sense
+            self.residual = residual
+        }
     }
 
     /// Executes an arbitrary CDB against the logged-in session. This is the
@@ -339,7 +361,7 @@ public final class Initiator {
         let pending = PendingCommand(task: task, direction: direction, completion: completion)
         if direction == .write, let dataOut, !dataOut.isEmpty {
             let bytes = UnsafeMutablePointer<UInt8>.allocate(capacity: dataOut.count)
-            dataOut.copyBytes(to: UnsafeMutableBufferPointer(start: bytes, count: dataOut.count))
+            _ = dataOut.copyBytes(to: UnsafeMutableBufferPointer(start: bytes, count: dataOut.count))
             let payload = UnsafeMutablePointer<iscsi_data>.allocate(capacity: 1)
             payload.initialize(to: iscsi_data(size: dataOut.count, data: bytes))
             pending.bytes = bytes

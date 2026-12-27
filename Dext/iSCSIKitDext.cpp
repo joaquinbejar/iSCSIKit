@@ -6,11 +6,12 @@
 #include <string.h>
 #include <DriverKit/IOLib.h>
 #include <DriverKit/IODispatchQueue.h>
-#include <DriverKit/IODMACommand.h>
+#include <DriverKit/IOTimerDispatchSource.h>
+#include <DriverKit/storage/IOStorageControllerCharacteristics.h>
 #include <DriverKit/IOKitKeys.h>
 #include <DriverKit/OSDictionary.h>
+#include <DriverKit/OSBoolean.h>
 #include <DriverKit/OSNumber.h>
-#include <DriverKit/OSArray.h>
 #include <DriverKit/OSData.h>
 #include <DriverKit/IOBufferMemoryDescriptor.h>
 #include <DriverKit/IOMemoryMap.h>
@@ -20,11 +21,16 @@
 #include "iSCSIKitDext.h"
 #include "iSCSIKitUserClient.h"
 #include "iSCSIKitProtocol.h"
+#include "TaskTable.h"
 
 #define LOG(fmt, ...) os_log(OS_LOG_DEFAULT, "iSCSIKitDext: " fmt, ##__VA_ARGS__)
 
 static constexpr uint32_t kMaxTaskCount = 64;
 static_assert(kMaxTaskCount == ISCSIKIT_MAX_TASKS, "protocol header out of sync");
+// The kernel may send the next task as soon as it sees a completion, before
+// that call has returned here and freed the slot. Twice the task count means it
+// always finds room.
+static constexpr uint32_t kSlotCount = 2 * kMaxTaskCount;
 // Max bytes per task. Kept in lockstep with the daemon's dequeue/complete
 // buffers (ISCSIKIT_MAX_TRANSFER) so a single struct round trip always fits.
 // A larger transfer amortizes the fixed per-task dext<->daemon IPC cost over
@@ -34,42 +40,36 @@ static constexpr uint64_t kMaxTransferSize = ISCSIKIT_MAX_TRANSFER;
 // the constraints in UserInitializeController).
 static constexpr uint64_t kMaxTaskBytes = 16384;
 
+// Used when the kernel gives a task no timeout of its own.
+static constexpr uint32_t kDefaultTimeoutMs = 60000;
+// How long past the task's timeout the daemon has to close the session and
+// report it before the dext acts alone.
+static constexpr uint64_t kDeadlineGraceMs = 15000;
+static constexpr uint64_t kNsPerMs = 1000000;
+
+using iscsikit::AdmitResult;
+using iscsikit::EndReason;
+using iscsikit::TaskState;
+
 namespace {
 
-enum class SlotState : uint8_t {
-    free_ = 0,
-    pending,   // queued, daemon not yet notified of completion
-    inFlight,  // daemon dequeued it
-};
-
-struct TaskSlot {
-    SlotState state;
+// What a slot owns. Filled while `admitting`, read while `dequeuing` or
+// `inFlight`, released by completeSlot.
+struct TaskPayload {
     SCSIUserParallelTask task;
     OSAction * completion;
-    // Data buffer for the task, fetched in UserProcessParallelTask — the
-    // only context where UserGetDataBuffer is legal to call.
     IOBufferMemoryDescriptor * buffer;
-    uint64_t bufferAddress;
-    uint64_t bufferLength;
-    // For writes: the task's fBufferIOVMAddr. On a virtual controller the
-    // "IOVM" space is the dext's own address space, so outbound data is
-    // readable here directly; the bounce buffer from UserGetDataBuffer is
-    // never pre-filled for writes.
-    uint64_t bufferIOVA;
-    uint16_t firstNonzeroOffset;
-    // Write payload captured inside UserProcessParallelTask (the documented
-    // context for UserGetDataBuffer) so later stages never touch the buffer.
+    IOMemoryMap * map;
+    uint64_t address;
+    uint64_t length;
+    // Write payload, copied inside UserProcessParallelTask: the only context
+    // where the task's buffer may be fetched.
     uint8_t * staged;
     uint64_t stagedLength;
-    // Mapping of the task's data buffer created with CreateMapping. The
-    // documented way to reach an IOMemoryDescriptor's bytes; GetAddressRange
-    // is LOCALONLY and only meaningful for a descriptor the dext created.
-    IOMemoryMap * map;
-    // Diagnostics: when the slot entered `pending` (CLOCK_UPTIME_RAW ns),
-    // and the dext sequence number of the task it holds.
-    uint64_t queuedAtNs;
-    uint64_t seq;
 };
+
+using TaskTable = iscsikit::TaskTable<TaskPayload, kSlotCount>;
+using TaskSlot = TaskTable::Slot;
 
 static uint64_t nowNs()
 {
@@ -79,40 +79,36 @@ static uint64_t nowNs()
 }  // namespace
 
 struct iSCSIKitDext_IVars {
-    IOLock * lock;
-    iSCSIKitUserClient * userClient;  // not retained; cleared on client Stop
-    uint64_t activeTaskIDs;  // bitmap, task IDs 1..64; duplicate detection
-    TaskSlot slots[kMaxTaskCount];
-    // Target create/destroy run here, never on an RPC dispatch queue:
-    // UserCreateTargetForID blocks until the kernel finishes probing the
-    // target, and the probe's own callbacks need the RPC queues free.
-    IODispatchQueue * targetOpsQueue;
-    // Write-path probe, published to the IORegistry (ioreg -r -n iSCSIKitDext -l).
-    // Compares what the two ways of reaching the data buffer actually contain,
-    // because dext os_log output is not visible on this system.
-    uint64_t probeWrites, probeRangeRC, probeRangeLength, probeRangeNonzero;
-    uint64_t probeMapRC, probeMapLength, probeMapNonzero, probeRequested;
-    // Cumulative, so one good write cannot hide a zeroed one.
-    uint64_t probeZeroPayloadWrites, probeTotalBytes, probeTotalNonzero, probeMismatches;
-    // Bytes that actually differ between the two routes (memcmp, not counts).
-    uint64_t probeRouteDiffBytes;
-    // Last kProbeLog write tasks, so a raw write and a formatting write can be
-    // told apart instead of being averaged together.
-    static constexpr uint32_t kProbeLog = 32;
-    uint64_t logOpcode[kProbeLog], logLBA[kProbeLog], logLength[kProbeLog];
-    uint64_t logRangeNZ[kProbeLog], logMapNZ[kProbeLog], logDiff[kProbeLog];
-    uint32_t logIndex, logCount;
-    // Task lifecycle counters (lost-notification diagnostics), published to
-    // the IORegistry as TaskStats_* every 32 received / 32 completed tasks
-    // and on every ListPending call from the daemon (1 Hz).
-    uint64_t statReceived, statNotified, statNotifyFailed, statDequeued;
-    uint64_t statCompleted, statMaxPending, statListPendingReported;
+    IOLock * lock;  // guards everything below except the queues and the timer
+    // Retained from connect until its Stop, even after being cut off: a new
+    // daemon is accepted only once the old one's connection is really gone.
+    iSCSIKitUserClient * userClient;
+    TaskTable table;
+    ISCSIKitStats stats;
+    bool timerArmed;
+    struct {
+        uint64_t identity;  // 0: free
+        bool published;
+    } targets[ISCSIKIT_MAX_TARGETS];
     // Event trace (see ISCSIKitEventType). Ring of ISCSIKIT_EVENT_RING
     // entries; ringNext counts every event ever written, so the reader can
-    // tell how many it lost. Guarded by `lock`.
+    // tell how many it lost.
     ISCSIKitEvent * ring;
     uint64_t ringNext;
     uint64_t nextSeq;
+
+    // The queue UserProcessParallelTask runs on. A completion must never run
+    // here: the kernel may be holding its controller gate while it waits for
+    // this queue to take the next task.
+    IODispatchQueue * defaultQueue;
+    // Completions that do not come from a daemon call.
+    IODispatchQueue * completionQueue;
+    IODispatchQueue * timerQueue;
+    // Target create/destroy: UserCreateTargetForID blocks until the kernel has
+    // probed the target, and the probe needs the RPC queues free.
+    IODispatchQueue * targetOpsQueue;
+    IOTimerDispatchSource * timer;
+    OSAction * timerAction;
 };
 
 // Appends one trace event. Caller holds v->lock.
@@ -144,120 +140,88 @@ static void recordEvent(iSCSIKitDext_IVars * v, uint8_t type, uint64_t seq,
     IOLockUnlock(v->lock);
 }
 
-// Publishes the task lifecycle counters. Takes the lock only to snapshot;
-// SetProperties (a blocking RPC) runs outside it.
-static void publishTaskStats(iSCSIKitDext * dext, iSCSIKitDext_IVars * v)
-{
-    uint64_t received, notified, notifyFailed, dequeued, completed, maxPending;
-    uint64_t listReported, pending = 0, inFlight = 0, oldestID = 0, oldestAgeMs = 0;
-    uint64_t now = nowNs();
-    IOLockLock(v->lock);
-    received = v->statReceived;
-    notified = v->statNotified;
-    notifyFailed = v->statNotifyFailed;
-    dequeued = v->statDequeued;
-    completed = v->statCompleted;
-    maxPending = v->statMaxPending;
-    listReported = v->statListPendingReported;
-    uint64_t oldestAt = UINT64_MAX;
-    for (auto & slot : v->slots) {
-        if (slot.state == SlotState::pending) {
-            pending++;
-            if (slot.queuedAtNs < oldestAt) {
-                oldestAt = slot.queuedAtNs;
-                oldestID = slot.task.fControllerTaskIdentifier;
-            }
-        } else if (slot.state == SlotState::inFlight) {
-            inFlight++;
-        }
-    }
-    IOLockUnlock(v->lock);
-    if (pending > 0 && now > oldestAt) {
-        oldestAgeMs = (now - oldestAt) / 1000000;
-    }
+#pragma mark - Completing tasks
 
-    OSDictionary * d = OSDictionary::withCapacity(12);
-    if (!d) {
-        return;
-    }
-    auto set = [&](const char * key, uint64_t value) {
-        OSNumber * n = OSNumber::withNumber(value, 64);
-        if (n) {
-            d->setObject(key, n);
-            n->release();
-        }
-    };
-    set("TaskStats_Received", received);
-    set("TaskStats_Notified", notified);
-    set("TaskStats_NotifyFailed", notifyFailed);
-    set("TaskStats_Dequeued", dequeued);
-    set("TaskStats_Completed", completed);
-    set("TaskStats_CurrentPending", pending);
-    set("TaskStats_CurrentInFlight", inFlight);
-    set("TaskStats_MaxPending", maxPending);
-    set("TaskStats_OldestPendingTaskID", oldestID);
-    set("TaskStats_OldestPendingAgeMs", oldestAgeMs);
-    set("TaskStats_StalePendingReported", listReported);
-    dext->SetProperties(d);
-    d->release();
+static SCSIUserParallelResponse makeResponse(const SCSIUserParallelTask & task)
+{
+    SCSIUserParallelResponse response = {};
+    response.version = kScsiUserParallelTaskResponseCurrentVersion1;
+    response.fTargetID = task.fTargetID;
+    response.fControllerTaskIdentifier = task.fControllerTaskIdentifier;
+    return response;
 }
 
-// Publishes the write probe. Only called for write tasks (a blocking RPC, so
-// never on the read hot path).
-static void publishWriteProbe(iSCSIKitDext * dext, iSCSIKitDext_IVars * v)
+static SCSIUserParallelResponse makeFailure(const SCSIUserParallelTask & task,
+                                            SCSITaskStatus status)
 {
-    OSDictionary * d = OSDictionary::withCapacity(8);
-    if (!d) {
-        return;
-    }
-    auto set = [&](const char * key, uint64_t value) {
-        OSNumber * n = OSNumber::withNumber(value, 64);
-        if (n) {
-            d->setObject(key, n);
-            n->release();
-        }
-    };
-    set("WriteProbe_Writes", v->probeWrites);
-    set("WriteProbe_Requested", v->probeRequested);
-    set("WriteProbe_GetAddressRangeRC", v->probeRangeRC);
-    set("WriteProbe_GetAddressRangeLength", v->probeRangeLength);
-    set("WriteProbe_GetAddressRangeNonzeroBytes", v->probeRangeNonzero);
-    set("WriteProbe_CreateMappingRC", v->probeMapRC);
-    set("WriteProbe_CreateMappingLength", v->probeMapLength);
-    set("WriteProbe_CreateMappingNonzeroBytes", v->probeMapNonzero);
-    set("WriteProbe_ZeroPayloadWrites", v->probeZeroPayloadWrites);
-    set("WriteProbe_TotalBytes", v->probeTotalBytes);
-    set("WriteProbe_TotalNonzeroBytes", v->probeTotalNonzero);
-    set("WriteProbe_RouteMismatches", v->probeMismatches);
-    set("WriteProbe_RouteDiffBytes", v->probeRouteDiffBytes);
+    SCSIUserParallelResponse response = makeResponse(task);
+    response.fCompletionStatus = status;
+    response.fServiceResponse = kSCSIServiceResponse_SERVICE_DELIVERY_OR_TARGET_FAILURE;
+    return response;
+}
 
-    // Parallel arrays, oldest first: one entry per recent write task.
-    auto column = [&](const char * key, const uint64_t * values) {
-        OSArray * a = OSArray::withCapacity(v->logCount);
-        if (!a) {
-            return;
-        }
-        uint32_t start = v->logCount < iSCSIKitDext_IVars::kProbeLog
-            ? 0 : v->logIndex;
-        for (uint32_t i = 0; i < v->logCount; i++) {
-            OSNumber * n = OSNumber::withNumber(
-                values[(start + i) % iSCSIKitDext_IVars::kProbeLog], 64);
-            if (n) {
-                a->setObject(n);
-                n->release();
-            }
-        }
-        d->setObject(key, a);
-        a->release();
-    };
-    column("WriteProbe_Log_Opcode", v->logOpcode);
-    column("WriteProbe_Log_LBA", v->logLBA);
-    column("WriteProbe_Log_Length", v->logLength);
-    column("WriteProbe_Log_RangeNonzero", v->logRangeNZ);
-    column("WriteProbe_Log_MapNonzero", v->logMapNZ);
-    column("WriteProbe_Log_RouteDiffBytes", v->logDiff);
-    dext->SetProperties(d);
-    d->release();
+static SCSITaskStatus statusFor(EndReason reason)
+{
+    switch (reason) {
+    case EndReason::deadline:
+        return kSCSITaskStatus_TaskTimeoutOccurred;
+    case EndReason::disconnect:
+        return kSCSITaskStatus_DeviceNotPresent;
+    default:
+        return kSCSITaskStatus_No_Status;
+    }
+}
+
+// Completes a task to the kernel and then frees its slot. The caller owns
+// `slot` (it is `completing`) and does not hold the lock.
+static void completeSlot(iSCSIKitDext * dext, iSCSIKitDext_IVars * v, TaskSlot * slot,
+                         const SCSIUserParallelResponse & response)
+{
+    TaskPayload & p = slot->payload;
+    // The buffer must be released no later than the completion call.
+    OSSafeReleaseNULL(p.map);
+    OSSafeReleaseNULL(p.buffer);
+    if (p.staged) {
+        IOFree(p.staged, p.stagedLength);
+        p.staged = nullptr;
+    }
+    OSAction * completion = p.completion;
+    dext->ParallelTaskCompletion(completion, response);
+
+    IOLockLock(v->lock);
+    recordEventLocked(v, kISCSIKitEvCompleted, slot->seq, slot->taskID,
+                      response.fCompletionStatus, response.fBytesTransferred,
+                      response.fServiceResponse);
+    v->stats.completed++;
+    v->table.finish(slot);
+    IOLockUnlock(v->lock);
+    OSSafeReleaseNULL(completion);
+}
+
+// Fails owned slots according to their end reason, on the completion queue.
+static void failSlotAsync(iSCSIKitDext * dext, iSCSIKitDext_IVars * v, TaskSlot * slot)
+{
+    dext->retain();
+    v->completionQueue->DispatchAsync(^{
+        completeSlot(dext, v, slot, makeFailure(slot->payload.task, statusFor(slot->reason)));
+        dext->release();
+    });
+}
+
+// Fails a task that never got a slot.
+static void refuseAsync(iSCSIKitDext * dext, iSCSIKitDext_IVars * v,
+                        const SCSIUserParallelTask & task, OSAction * completion, uint64_t seq)
+{
+    SCSIUserParallelResponse response = makeFailure(task, kSCSITaskStatus_DeviceNotPresent);
+    dext->retain();
+    completion->retain();
+    v->completionQueue->DispatchAsync(^{
+        dext->ParallelTaskCompletion(completion, response);
+        recordEvent(v, kISCSIKitEvCompleted, seq, response.fControllerTaskIdentifier,
+                    response.fCompletionStatus, 0, response.fServiceResponse);
+        completion->release();
+        dext->release();
+    });
 }
 
 bool iSCSIKitDext::init()
@@ -282,6 +246,11 @@ bool iSCSIKitDext::init()
 void iSCSIKitDext::free()
 {
     if (ivars) {
+        OSSafeReleaseNULL(ivars->timerAction);
+        OSSafeReleaseNULL(ivars->timer);
+        OSSafeReleaseNULL(ivars->defaultQueue);
+        OSSafeReleaseNULL(ivars->completionQueue);
+        OSSafeReleaseNULL(ivars->timerQueue);
         OSSafeReleaseNULL(ivars->targetOpsQueue);
         if (ivars->lock) {
             IOLockFree(ivars->lock);
@@ -315,9 +284,35 @@ kern_return_t IMPL(iSCSIKitDext, Start)
         LOG("auxiliary queue set failed: 0x%x", ret);
         return ret;
     }
-    ret = IODispatchQueue::Create("iSCSIKitTargetOps", 0, 0, &ivars->targetOpsQueue);
+    struct {
+        const char * name;
+        IODispatchQueue ** queue;
+    } queues[] = {
+        { "iSCSIKitTargetOps", &ivars->targetOpsQueue },
+        { "iSCSIKitCompletion", &ivars->completionQueue },
+        { "iSCSIKitTimer", &ivars->timerQueue },
+    };
+    for (auto & q : queues) {
+        ret = IODispatchQueue::Create(q.name, 0, 0, q.queue);
+        if (ret != kIOReturnSuccess || !*q.queue) {
+            LOG("%{public}s queue creation failed: 0x%x", q.name, ret);
+            return ret != kIOReturnSuccess ? ret : kIOReturnNoMemory;
+        }
+    }
+    ret = CopyDispatchQueue(kIOServiceDefaultQueueName, &ivars->defaultQueue);
+    if (ret != kIOReturnSuccess || !ivars->defaultQueue) {
+        LOG("no default queue: 0x%x", ret);
+        return ret != kIOReturnSuccess ? ret : kIOReturnNoMemory;
+    }
+    ret = IOTimerDispatchSource::Create(ivars->timerQueue, &ivars->timer);
+    if (ret == kIOReturnSuccess) {
+        ret = CreateActionDeadlineTick(0, &ivars->timerAction);
+    }
+    if (ret == kIOReturnSuccess) {
+        ret = ivars->timer->SetHandler(ivars->timerAction);
+    }
     if (ret != kIOReturnSuccess) {
-        LOG("target-ops queue creation failed: 0x%x", ret);
+        LOG("deadline timer setup failed: 0x%x", ret);
         return ret;
     }
 
@@ -332,6 +327,10 @@ kern_return_t IMPL(iSCSIKitDext, Start)
 kern_return_t IMPL(iSCSIKitDext, Stop)
 {
     LOG("stopping");
+    // The action retains this object; cancelling drops that reference.
+    if (ivars->timer) {
+        ivars->timer->Cancel(^{});
+    }
     return Stop(provider, SUPERDISPATCH);
 }
 
@@ -354,95 +353,154 @@ kern_return_t IMPL(iSCSIKitDext, NewUserClient)
 
 #pragma mark - Daemon plumbing
 
-bool iSCSIKitDext::DaemonSetUserClient(iSCSIKitUserClient * client)
+// Takes every task of a client that is gone. Caller holds v->lock and fails
+// the slots after releasing it.
+static uint32_t takeOrphansLocked(iSCSIKitDext_IVars * v, TaskSlot ** out, uint32_t count)
 {
-    // Collect outstanding work under the lock; complete outside it. Kernel
-    // RPCs must never run while holding the slot lock.
-    OSAction * completions[kMaxTaskCount] = {};
-    SCSIUserParallelResponse responses[kMaxTaskCount] = {};
-    uint64_t seqs[kMaxTaskCount] = {};
-    uint32_t failCount = 0;
-
-    IOLockLock(ivars->lock);
-    // Reject a second concurrent daemon: it must not silently take over the
-    // targets an already-connected client is serving (a mix of "Connect All"
-    // and the login agent, or two apps, would otherwise route a disk's I/O
-    // to the wrong session).
-    if (client && ivars->userClient && ivars->userClient != client) {
-        IOLockUnlock(ivars->lock);
-        return false;
+    while (TaskSlot * slot = v->table.takeOrphan()) {
+        recordEventLocked(v, kISCSIKitEvDisconnectFailed, slot->seq, slot->taskID,
+                          slot->delivered, 0);
+        out[count++] = slot;
     }
-    ivars->userClient = client;
-    if (!client) {
-        for (auto & slot : ivars->slots) {
-            if (slot.state != SlotState::free_) {
-                SCSIUserParallelResponse response = {};
-                response.version = kScsiUserParallelTaskResponseCurrentVersion1;
-                response.fTargetID = slot.task.fTargetID;
-                response.fControllerTaskIdentifier = slot.task.fControllerTaskIdentifier;
-                response.fCompletionStatus = kSCSITaskStatus_DeviceNotPresent;
-                response.fServiceResponse = kSCSIServiceResponse_SERVICE_DELIVERY_OR_TARGET_FAILURE;
-                completions[failCount] = slot.completion;
-                responses[failCount] = response;
-                seqs[failCount] = slot.seq;
-                recordEventLocked(ivars, kISCSIKitEvDisconnectFailed, slot.seq,
-                                  slot.task.fControllerTaskIdentifier,
-                                  static_cast<uint32_t>(slot.state), 0);
-                failCount++;
-                slot.completion = nullptr;
-                OSSafeReleaseNULL(slot.map);
-                OSSafeReleaseNULL(slot.buffer);
-                if (slot.staged) {
-                    IOFree(slot.staged, slot.stagedLength);
-                    slot.staged = nullptr;
-                    slot.stagedLength = 0;
-                }
-                slot.bufferAddress = 0;
-                slot.bufferLength = 0;
-                slot.bufferIOVA = 0;
-                slot.state = SlotState::free_;
-            }
+    return count;
+}
+
+uint64_t iSCSIKitDext::DaemonConnect(iSCSIKitUserClient * client)
+{
+    uint64_t epoch = 0;
+    IOLockLock(ivars->lock);
+    // One daemon at a time: a second one (app plus login agent) must not take
+    // over the targets another is serving.
+    if (!ivars->userClient) {
+        epoch = ivars->table.connect();
+        if (epoch != 0) {
+            client->retain();
+            ivars->userClient = client;
         }
     }
     IOLockUnlock(ivars->lock);
-
-    for (uint32_t i = 0; i < failCount; i++) {
-        ParallelTaskCompletion(completions[i], responses[i]);
-        recordEvent(ivars, kISCSIKitEvCompleted, seqs[i],
-                    responses[i].fControllerTaskIdentifier,
-                    responses[i].fCompletionStatus, 0, responses[i].fServiceResponse);
-        OSSafeReleaseNULL(completions[i]);
-    }
-    return true;
+    return epoch;
 }
 
+void iSCSIKitDext::DaemonDisconnect(iSCSIKitUserClient * client, uint64_t epoch)
+{
+    TaskSlot * orphans[kSlotCount];
+    uint32_t count = 0;
+    IOLockLock(ivars->lock);
+    bool ours = ivars->userClient == client;
+    if (ours) {
+        ivars->userClient = nullptr;
+        ivars->table.disconnect(epoch);
+        count = takeOrphansLocked(ivars, orphans, 0);
+    }
+    IOLockUnlock(ivars->lock);
+    for (uint32_t i = 0; i < count; i++) {
+        failSlotAsync(this, ivars, orphans[i]);
+    }
+    if (ours) {
+        client->release();
+    }
+}
+
+#pragma mark - Deadlines
+
+static void armTimer(iSCSIKitDext_IVars * v)
+{
+    static mach_timebase_info_data_t timebase;
+    if (timebase.denom == 0) {
+        mach_timebase_info(&timebase);
+    }
+    const uint64_t second = 1000000000ULL * timebase.denom / timebase.numer;
+    v->timer->WakeAtTime(kIOTimerClockMachAbsoluteTime, mach_absolute_time() + second, second / 10);
+}
+
+void IMPL(iSCSIKitDext, DeadlineTick)
+{
+    (void)action;
+    (void)time;
+    TaskSlot * ended[kSlotCount];
+    uint32_t count = 0;
+    IOLockLock(ivars->lock);
+    // A write the daemon still holds may reach the disk later, over a newer
+    // write to the same block. Its session should have been closed by now, so
+    // the daemon is not working: cut it off before failing anything.
+    uint64_t fencedBy = 0;
+    while (TaskSlot * slot = ivars->table.takeExpired(nowNs())) {
+        ivars->stats.expired++;
+        recordEventLocked(ivars, kISCSIKitEvDeadlineExpired, slot->seq, slot->taskID, 0,
+                          (nowNs() - slot->admittedAt) / kNsPerMs, slot->delivered);
+        if (slot->delivered && slot->payload.task.fTransferDirection == kISCSIKitWrite) {
+            fencedBy = slot->seq;
+        }
+        ended[count++] = slot;
+    }
+    if (fencedBy != 0 && ivars->table.connected()) {
+        recordEventLocked(ivars, kISCSIKitEvClientFenced, fencedBy, 0, 0, ivars->table.epoch());
+        ivars->table.disconnect(ivars->table.epoch());
+        count = takeOrphansLocked(ivars, ended, count);
+    }
+    bool again = ivars->table.active();
+    ivars->timerArmed = again;
+    IOLockUnlock(ivars->lock);
+    if (again) {
+        armTimer(ivars);
+    }
+    for (uint32_t i = 0; i < count; i++) {
+        failSlotAsync(this, ivars, ended[i]);
+    }
+}
+
+#pragma mark - Targets
+
+kern_return_t iSCSIKitDext::DaemonClaimTarget(uint64_t targetID, uint64_t identity)
+{
+    if (targetID >= ISCSIKIT_MAX_TARGETS) {
+        return kIOReturnBadArgument;
+    }
+    kern_return_t ret = kIOReturnSuccess;
+    IOLockLock(ivars->lock);
+    uint64_t current = ivars->targets[targetID].identity;
+    if (identity == 0) {
+        ret = current == 0 ? kIOReturnSuccess : kIOReturnBusy;
+    } else if (current == 0) {
+        ivars->targets[targetID].identity = identity;
+    } else if (current != identity) {
+        ret = kIOReturnExclusiveAccess;
+    }
+    IOLockUnlock(ivars->lock);
+    return ret;
+}
+
+// Both calls below return before the work is done: the kernel probes (or
+// flushes) the target meanwhile, and that I/O needs this daemon free.
 kern_return_t iSCSIKitDext::DaemonRegisterTarget(uint64_t targetID)
 {
-    // Fresh counters per session, so one experiment cannot be read as another.
-    IOLockLock(ivars->lock);
-    ivars->probeWrites = 0;
-    ivars->probeZeroPayloadWrites = 0;
-    ivars->probeTotalBytes = 0;
-    ivars->probeTotalNonzero = 0;
-    ivars->probeMismatches = 0;
-    ivars->probeRouteDiffBytes = 0;
-    ivars->logIndex = 0;
-    ivars->logCount = 0;
-    IOLockUnlock(ivars->lock);
-
-    if (!ivars->targetOpsQueue) {
-        return kIOReturnNotReady;
+    if (targetID >= ISCSIKIT_MAX_TARGETS) {
+        return kIOReturnBadArgument;
     }
-    // Fire and forget: blocking here would park the RPC dispatch queue that
-    // the kernel needs for the probe I/O this call triggers. The daemon
-    // observes success when the disk appears.
+    IOLockLock(ivars->lock);
+    bool claimed = ivars->targets[targetID].identity != 0;
+    bool publish = claimed && !ivars->targets[targetID].published;
+    if (publish) {
+        ivars->targets[targetID].published = true;
+    }
+    IOLockUnlock(ivars->lock);
+    if (!publish) {
+        return claimed ? kIOReturnSuccess : kIOReturnNotPermitted;
+    }
     retain();
     ivars->targetOpsQueue->DispatchAsync(^{
+        kern_return_t ret = kIOReturnNoMemory;
         OSDictionary * props = OSDictionary::withCapacity(1);
         if (props) {
-            kern_return_t ret = UserCreateTargetForID(targetID, props);
+            ret = UserCreateTargetForID(targetID, props);
             props->release();
-            LOG("register target %llu: 0x%x", targetID, ret);
+        }
+        LOG("register target %llu: 0x%x", targetID, ret);
+        if (ret != kIOReturnSuccess) {
+            IOLockLock(ivars->lock);
+            ivars->targets[targetID].published = false;
+            IOLockUnlock(ivars->lock);
         }
         release();
     });
@@ -451,111 +509,92 @@ kern_return_t iSCSIKitDext::DaemonRegisterTarget(uint64_t targetID)
 
 kern_return_t iSCSIKitDext::DaemonUnregisterTarget(uint64_t targetID)
 {
-    if (!ivars->targetOpsQueue) {
-        return kIOReturnNotReady;
+    if (targetID >= ISCSIKIT_MAX_TARGETS) {
+        return kIOReturnBadArgument;
     }
     retain();
     ivars->targetOpsQueue->DispatchAsync(^{
-        LOG("unregister target %llu", targetID);
-        UserDestroyTargetForID(targetID);
+        IOLockLock(ivars->lock);
+        bool published = ivars->targets[targetID].published;
+        IOLockUnlock(ivars->lock);
+        if (published) {
+            kern_return_t ret = UserDestroyTargetForID(targetID);
+            LOG("unregister target %llu: 0x%x", targetID, ret);
+        }
+        IOLockLock(ivars->lock);
+        ivars->targets[targetID].published = false;
+        ivars->targets[targetID].identity = 0;
+        IOLockUnlock(ivars->lock);
         release();
     });
     return kIOReturnSuccess;
 }
 
-// Fails a task the daemon dequeued but could not be handed its descriptor:
-// frees the slot and completes the task to the kernel with an error, so a
-// failed dequeue never leaves the slot in flight forever. Matches by seq,
-// never by task id, so it cannot touch a different task reusing the id.
-static void failDequeuedTask(iSCSIKitDext * dext, iSCSIKitDext_IVars * v,
-                             uint64_t seq, kern_return_t why)
+#pragma mark - Daemon calls
+
+// Returns `head` followed by `body` as the method's struct output. Large
+// outputs arrive as a descriptor to fill; small ones as an OSData we create.
+static kern_return_t writeOutput(IOUserClientMethodArguments * arguments, const void * head,
+                                 uint64_t headLength, const void * body = nullptr,
+                                 uint64_t bodyLength = 0)
 {
-    IOLockLock(v->lock);
-    TaskSlot * found = nullptr;
-    for (auto & slot : v->slots) {
-        if (slot.state == SlotState::inFlight && slot.seq == seq) {
-            found = &slot;
-            break;
+    if (!arguments->structureOutputDescriptor) {
+        OSData * data = OSData::withBytes(head, headLength);
+        if (!data) {
+            return kIOReturnNoMemory;
+        }
+        if (bodyLength > 0 && !data->appendBytes(body, bodyLength)) {
+            data->release();
+            return kIOReturnNoMemory;
+        }
+        arguments->structureOutput = data;
+        return kIOReturnSuccess;
+    }
+    IOMemoryMap * map = nullptr;
+    kern_return_t ret = arguments->structureOutputDescriptor->CreateMapping(0, 0, 0, 0, 0, &map);
+    if (ret != kIOReturnSuccess || !map) {
+        return ret != kIOReturnSuccess ? ret : kIOReturnNoMemory;
+    }
+    if (map->GetLength() < headLength + bodyLength) {
+        ret = kIOReturnNoSpace;
+    } else {
+        uint8_t * out = reinterpret_cast<uint8_t *>(map->GetAddress());
+        memcpy(out, head, headLength);
+        if (bodyLength > 0) {
+            memcpy(out + headLength, body, bodyLength);
         }
     }
-    if (!found) {
-        IOLockUnlock(v->lock);
-        return;
-    }
-    uint64_t taskID = found->task.fControllerTaskIdentifier;
-    uint64_t targetID = found->task.fTargetID;
-    OSAction * completion = found->completion;
-    IOBufferMemoryDescriptor * buffer = found->buffer;
-    IOMemoryMap * map = found->map;
-    if (found->staged) {
-        IOFree(found->staged, found->stagedLength);
-    }
-    found->staged = nullptr;
-    found->stagedLength = 0;
-    found->completion = nullptr;
-    found->buffer = nullptr;
-    found->map = nullptr;
-    found->bufferAddress = 0;
-    found->bufferLength = 0;
-    found->bufferIOVA = 0;
-    found->state = SlotState::free_;
-    if (taskID >= 1 && taskID <= 64) {
-        v->activeTaskIDs &= ~(1ULL << (taskID - 1));
-    }
-    recordEventLocked(v, kISCSIKitEvDequeueFailed, seq, taskID, static_cast<uint32_t>(why), 0);
-    IOLockUnlock(v->lock);
-    LOG("task %llu seq %llu: dequeue failed 0x%x; failing the task", taskID, seq, why);
-
-    OSSafeReleaseNULL(map);
-    OSSafeReleaseNULL(buffer);
-    SCSIUserParallelResponse response = {};
-    response.version = kScsiUserParallelTaskResponseCurrentVersion1;
-    response.fTargetID = targetID;
-    response.fControllerTaskIdentifier = taskID;
-    response.fCompletionStatus = kSCSITaskStatus_No_Status;
-    response.fServiceResponse = kSCSIServiceResponse_SERVICE_DELIVERY_OR_TARGET_FAILURE;
-    if (completion) {
-        dext->ParallelTaskCompletion(completion, response);
-        recordEvent(v, kISCSIKitEvCompleted, seq, taskID, response.fCompletionStatus, 0,
-                    response.fServiceResponse);
-        OSSafeReleaseNULL(completion);
-    }
+    map->release();
+    return ret;
 }
 
-// Hands one pending task to the daemon. On failure after the slot went
-// in flight, *seqOut is set so the caller can fail that exact task.
-static kern_return_t dequeueTaskImpl(iSCSIKitDext_IVars * ivars, uint64_t taskID,
-                                          IOUserClientMethodArguments * arguments,
-                                          uint64_t * seqOut)
+// Caller holds v->lock.
+static bool isAttachedLocked(iSCSIKitDext_IVars * v, uint64_t epoch)
+{
+    return v->table.connected() && v->table.epoch() == epoch;
+}
+
+kern_return_t iSCSIKitDext::DaemonDequeueTask(uint64_t epoch, uint64_t taskID, uint64_t seq,
+                                              IOUserClientMethodArguments * arguments)
 {
     IOLockLock(ivars->lock);
-    TaskSlot * found = nullptr;
-    for (auto & slot : ivars->slots) {
-        if (slot.state == SlotState::pending &&
-            slot.task.fControllerTaskIdentifier == taskID) {
-            found = &slot;
-            break;
-        }
+    if (!isAttachedLocked(ivars, epoch)) {
+        IOLockUnlock(ivars->lock);
+        return kIOReturnNotAttached;
     }
-    if (!found) {
-        recordEventLocked(ivars, kISCSIKitEvDequeueNotFound, 0, taskID, kIOReturnNotFound, 0);
+    TaskSlot * slot = ivars->table.beginDequeue(epoch, taskID, seq);
+    if (!slot) {
+        recordEventLocked(ivars, kISCSIKitEvDequeueNotFound, 0, taskID, kIOReturnNotFound, seq);
         IOLockUnlock(ivars->lock);
         return kIOReturnNotFound;
     }
-    found->state = SlotState::inFlight;
-    ivars->statDequeued++;
-    SCSIUserParallelTask task = found->task;
-    uint64_t seq = found->seq;
-    *seqOut = seq;
-    uint16_t firstNonzeroOffset = found->firstNonzeroOffset;
-    // The slot is in flight: only this call, completion (which needs the
-    // daemon to hold the descriptor) or a disconnect touch it now.
-    const uint8_t * staged = found->staged;
-    uint64_t stagedLength = found->stagedLength;
+    ivars->stats.dequeued++;
     IOLockUnlock(ivars->lock);
 
+    // `dequeuing`: nobody else touches the slot until endDequeue.
+    const SCSIUserParallelTask & task = slot->payload.task;
     ISCSIKitTaskDescriptor descriptor = {};
-    descriptor.taskID = task.fControllerTaskIdentifier;
+    descriptor.taskID = taskID;
     descriptor.targetID = task.fTargetID;
     // SAM logical unit bytes, big-endian; single-level LUN lives in byte 1.
     descriptor.lun = task.fLogicalUnitBytes[1];
@@ -563,126 +602,73 @@ static kern_return_t dequeueTaskImpl(iSCSIKitDext_IVars * ivars, uint64_t taskID
     descriptor.direction = task.fTransferDirection;
     descriptor.cdbLength = task.fCommandSize;
     memcpy(descriptor.cdb, task.fCommandDescriptorBlock, sizeof(descriptor.cdb));
-    memcpy(descriptor.reserved, &firstNonzeroOffset, sizeof(uint16_t));
     descriptor.seq = seq;
+    descriptor.clientEpoch = epoch;
+    descriptor.timeoutMs = task.fTimeoutInMilliSec ? task.fTimeoutInMilliSec : kDefaultTimeoutMs;
+    uint64_t length = slot->payload.stagedLength;
+    kern_return_t ret = writeOutput(arguments, &descriptor, sizeof(descriptor),
+                                    slot->payload.staged, length);
 
-    uint64_t payloadLength = 0;
-    if (task.fTransferDirection == kISCSIKitWrite) {
-        payloadLength = task.fRequestedTransferCount;
-    }
-
-    uint64_t totalLength = sizeof(descriptor) + payloadLength;
-    uint8_t * bytes = reinterpret_cast<uint8_t *>(IOMallocZero(totalLength));
-    if (!bytes) {
-        return kIOReturnNoMemory;
-    }
-    memcpy(bytes, &descriptor, sizeof(descriptor));
-
-    if (payloadLength > 0) {
-        // A write must reach the daemon whole or not at all. Failing here
-        // fails the task in DaemonDequeueTask.
-        if (staged == nullptr || stagedLength < payloadLength) {
-            IOFree(bytes, totalLength);
-            return kIOReturnUnderrun;
-        }
-        memcpy(bytes + sizeof(descriptor), staged, payloadLength);
-    }
-
-    // Large outputs arrive as an IOMemoryDescriptor to fill; small ones as
-    // an OSData we create. Handle both or DequeueTask fails for big buffers.
-    if (arguments->structureOutputDescriptor) {
-        IOMemoryMap * map = nullptr;
-        kern_return_t ret = arguments->structureOutputDescriptor->CreateMapping(
-            0, 0, 0, 0, 0, &map);
-        if (ret != kIOReturnSuccess || !map) {
-            IOFree(bytes, totalLength);
-            return ret != kIOReturnSuccess ? ret : kIOReturnNoMemory;
-        }
-        uint64_t mapLength = map->GetLength();
-        if (mapLength < totalLength) {
-            map->release();
-            IOFree(bytes, totalLength);
-            return kIOReturnNoSpace;
-        }
-        memcpy(reinterpret_cast<void *>(map->GetAddress()), bytes, totalLength);
-        map->release();
-        IOFree(bytes, totalLength);
-        recordEvent(ivars, kISCSIKitEvDequeueOK, seq, taskID, 0, totalLength);
+    IOLockLock(ivars->lock);
+    TaskSlot * ended = ivars->table.endDequeue(seq, ret == kIOReturnSuccess);
+    recordEventLocked(ivars, ended ? kISCSIKitEvDequeueFailed : kISCSIKitEvDequeueOK, seq, taskID,
+                      static_cast<uint32_t>(ret), sizeof(descriptor) + length);
+    IOLockUnlock(ivars->lock);
+    if (!ended) {
         return kIOReturnSuccess;
     }
-    arguments->structureOutput = OSData::withBytes(bytes, totalLength);
-    IOFree(bytes, totalLength);
-    if (!arguments->structureOutput) {
-        return kIOReturnNoMemory;
-    }
-    recordEvent(ivars, kISCSIKitEvDequeueOK, seq, taskID, 0, totalLength);
-    return kIOReturnSuccess;
+    // The copy failed, or the task ended meanwhile: the daemon gets an error,
+    // so it never acts on the descriptor.
+    failSlotAsync(this, ivars, ended);
+    return ret != kIOReturnSuccess ? ret : kIOReturnAborted;
 }
 
-kern_return_t iSCSIKitDext::DaemonDequeueTask(uint64_t taskID,
+kern_return_t iSCSIKitDext::DaemonListPending(uint64_t epoch, uint64_t minAgeMs,
                                               IOUserClientMethodArguments * arguments)
 {
-    uint64_t seq = 0;
-    kern_return_t ret = dequeueTaskImpl(ivars, taskID, arguments, &seq);
-    if (ret != kIOReturnSuccess && seq != 0) {
-        // The slot already went in flight: complete the task with an error
-        // here, or nothing ever would (the daemon has no descriptor).
-        failDequeuedTask(this, ivars, seq, ret);
-    }
-    return ret;
-}
-
-kern_return_t iSCSIKitDext::DaemonListPending(uint64_t minAgeMs,
-                                              IOUserClientMethodArguments * arguments)
-{
-    // Triples of (taskID, ageMs, seq) for every slot still `pending` (queued, never
-    // dequeued) for at least minAgeMs: a task whose notification was lost.
-    // entries[0] = count, then count pairs. Fixed size, so the output is
-    // never empty (an empty OSData is not guaranteed to be creatable).
+    // Count, then triples of (taskID, ageMs, seq) for every task still waiting
+    // to be dequeued after minAgeMs: its notification was lost. Fixed size, so
+    // the output is never empty.
     uint64_t entries[1 + 3 * kMaxTaskCount] = {};
-    uint32_t count = 0;
+    uint64_t count = 0;
     uint64_t now = nowNs();
     IOLockLock(ivars->lock);
-    for (auto & slot : ivars->slots) {
-        if (slot.state != SlotState::pending) {
-            continue;
-        }
-        uint64_t ageMs = now > slot.queuedAtNs ? (now - slot.queuedAtNs) / 1000000 : 0;
-        if (ageMs >= minAgeMs) {
-            entries[1 + 3 * count] = slot.task.fControllerTaskIdentifier;
+    if (!isAttachedLocked(ivars, epoch)) {
+        IOLockUnlock(ivars->lock);
+        return kIOReturnNotAttached;
+    }
+    for (uint32_t i = 0; i < kSlotCount && count < kMaxTaskCount; i++) {
+        const TaskSlot & slot = ivars->table.at(i);
+        uint64_t ageMs = now > slot.admittedAt ? (now - slot.admittedAt) / kNsPerMs : 0;
+        if (slot.state == TaskState::pending && ageMs >= minAgeMs) {
+            entries[1 + 3 * count] = slot.taskID;
             entries[2 + 3 * count] = ageMs;
             entries[3 + 3 * count] = slot.seq;
             count++;
         }
     }
-    ivars->statListPendingReported += count;
     IOLockUnlock(ivars->lock);
-    if (count > 0) {
-        LOG("%u task(s) pending without dequeue for >= %llu ms", count, minAgeMs);
-    }
-
-    // 1 Hz from the daemon: a cheap place to keep the registry counters fresh.
-    publishTaskStats(this, ivars);
-
     entries[0] = count;
-    uint64_t totalLength = sizeof(entries);
-    if (arguments->structureOutputDescriptor) {
-        IOMemoryMap * map = nullptr;
-        kern_return_t ret = arguments->structureOutputDescriptor->CreateMapping(
-            0, 0, 0, 0, 0, &map);
-        if (ret != kIOReturnSuccess || !map) {
-            return ret != kIOReturnSuccess ? ret : kIOReturnNoMemory;
+    return writeOutput(arguments, entries, sizeof(entries));
+}
+
+kern_return_t iSCSIKitDext::DaemonStats(IOUserClientMethodArguments * arguments)
+{
+    uint64_t now = nowNs();
+    IOLockLock(ivars->lock);
+    ISCSIKitStats stats = ivars->stats;
+    for (uint32_t i = 0; i < kSlotCount; i++) {
+        const TaskSlot & slot = ivars->table.at(i);
+        stats.pending += slot.state == TaskState::pending;
+        stats.inFlight += slot.state == TaskState::inFlight;
+        stats.completing += slot.state == TaskState::completing;
+        if (slot.state == TaskState::pending && now > slot.admittedAt &&
+            (now - slot.admittedAt) / kNsPerMs > stats.oldestPendingAgeMs) {
+            stats.oldestPendingAgeMs = (now - slot.admittedAt) / kNsPerMs;
         }
-        if (map->GetLength() < totalLength) {
-            map->release();
-            return kIOReturnNoSpace;
-        }
-        memcpy(reinterpret_cast<void *>(map->GetAddress()), entries, totalLength);
-        map->release();
-        return kIOReturnSuccess;
     }
-    arguments->structureOutput = OSData::withBytes(entries, totalLength);
-    return arguments->structureOutput ? kIOReturnSuccess : kIOReturnNoMemory;
+    IOLockUnlock(ivars->lock);
+    return writeOutput(arguments, &stats, sizeof(stats));
 }
 
 kern_return_t iSCSIKitDext::DaemonReadEvents(uint64_t startIndex,
@@ -719,31 +705,15 @@ kern_return_t iSCSIKitDext::DaemonReadEvents(uint64_t startIndex,
     header.nextIndex = first + count;
     memcpy(out, &header, sizeof(header));
 
-    // Fixed size output (the daemon passes a buffer of maxBytes); unused
-    // tail is zero.
-    kern_return_t ret = kIOReturnSuccess;
-    if (arguments->structureOutputDescriptor) {
-        IOMemoryMap * map = nullptr;
-        ret = arguments->structureOutputDescriptor->CreateMapping(0, 0, 0, 0, 0, &map);
-        if (ret == kIOReturnSuccess && map) {
-            if (map->GetLength() >= maxBytes) {
-                memcpy(reinterpret_cast<void *>(map->GetAddress()), out, maxBytes);
-            } else {
-                ret = kIOReturnNoSpace;
-            }
-            map->release();
-        } else if (ret == kIOReturnSuccess) {
-            ret = kIOReturnNoMemory;
-        }
-    } else {
-        arguments->structureOutput = OSData::withBytes(out, maxBytes);
-        ret = arguments->structureOutput ? kIOReturnSuccess : kIOReturnNoMemory;
-    }
+    // Fixed size output (the daemon passes a buffer of maxBytes); unused tail
+    // is zero.
+    kern_return_t ret = writeOutput(arguments, out, maxBytes);
     IOFree(out, maxBytes);
     return ret;
 }
 
-kern_return_t iSCSIKitDext::DaemonCompleteTask(const void * bytes, uint64_t length)
+kern_return_t iSCSIKitDext::DaemonCompleteTask(uint64_t epoch, const void * bytes,
+                                               uint64_t length)
 {
     if (length < sizeof(ISCSIKitTaskResponse)) {
         return kIOReturnBadArgument;
@@ -752,106 +722,57 @@ kern_return_t iSCSIKitDext::DaemonCompleteTask(const void * bytes, uint64_t leng
     memcpy(&reply, bytes, sizeof(reply));
 
     IOLockLock(ivars->lock);
-    TaskSlot * found = nullptr;
-    for (auto & slot : ivars->slots) {
-        if (slot.state == SlotState::inFlight &&
-            slot.task.fControllerTaskIdentifier == reply.taskID) {
-            found = &slot;
-            break;
-        }
+    if (!isAttachedLocked(ivars, epoch)) {
+        IOLockUnlock(ivars->lock);
+        return kIOReturnNotAttached;
     }
-    if (!found) {
+    TaskSlot * slot = reply.clientEpoch == epoch
+        ? ivars->table.respond(epoch, reply.targetID, reply.taskID, reply.seq) : nullptr;
+    if (!slot) {
+        ivars->stats.staleResponses++;
         recordEventLocked(ivars, kISCSIKitEvResponseNotFound, 0, reply.taskID, reply.status,
-                          reply.bytesTransferred);
+                          reply.seq);
         IOLockUnlock(ivars->lock);
         return kIOReturnNotFound;
     }
-    uint64_t seq = found->seq;
-    recordEventLocked(ivars, kISCSIKitEvResponse, seq, reply.taskID, reply.status,
-                      reply.bytesTransferred);
-    SCSIUserParallelTask task = found->task;
-    OSAction * completion = found->completion;
-    IOBufferMemoryDescriptor * buffer = found->buffer;
-    IOMemoryMap * map = found->map;
-    uint64_t bufferAddress = found->bufferAddress;
-    uint64_t bufferLength = found->bufferLength;
-    if (found->staged) {
-        IOFree(found->staged, found->stagedLength);
-        found->staged = nullptr;
-        found->stagedLength = 0;
-    }
-    if (reply.taskID >= 1 && reply.taskID <= 64) {
-        ivars->activeTaskIDs &= ~(1ULL << (reply.taskID - 1));
-    }
-    found->completion = nullptr;
-    found->buffer = nullptr;
-    found->map = nullptr;
-    found->bufferAddress = 0;
-    found->bufferLength = 0;
-    found->state = SlotState::free_;
-    bool publishStats = (++ivars->statCompleted % 32) == 0;
+    recordEventLocked(ivars, kISCSIKitEvResponse, reply.seq, reply.taskID, reply.status,
+                      reply.bytesTransferred, reply.outcome);
     IOLockUnlock(ivars->lock);
-    if (publishStats) {
-        publishTaskStats(this, ivars);
+
+    // The slot is ours from here on.
+    const TaskPayload & p = slot->payload;
+    if (reply.outcome != kISCSIKitOutcomeStatus) {
+        completeSlot(this, ivars, slot,
+                     makeFailure(p.task, reply.outcome == kISCSIKitOutcomeTimeout
+                                     ? kSCSITaskStatus_TaskTimeoutOccurred
+                                     : kSCSITaskStatus_No_Status));
+        return kIOReturnSuccess;
     }
 
-    // Bytes the kernel may treat as transferred. For reads this is what was
-    // actually copied into its buffer, never what the daemon announced; a
-    // read that could not be delivered is reported as a failure.
-    uint64_t requested = task.fRequestedTransferCount;
-    uint64_t delivered = reply.bytesTransferred < requested ? reply.bytesTransferred : requested;
-    bool deliveryFailed = false;
-    if (task.fTransferDirection == kISCSIKitRead) {
-        delivered = 0;
-        if (reply.bytesTransferred > 0 && bufferAddress == 0) {
-            deliveryFailed = true;
-        }
+    // The byte count goes straight up to the syscall: never more than was
+    // requested, and for a read never more than was really copied.
+    uint64_t transferred = reply.bytesTransferred;
+    if (transferred > p.task.fRequestedTransferCount) {
+        transferred = p.task.fRequestedTransferCount;
     }
-
-    // Read data comes back inline after the response header; copy it into
-    // the task's buffer mapped when the task was queued.
-    if (task.fTransferDirection == kISCSIKitRead && reply.bytesTransferred > 0 &&
-        bufferAddress != 0) {
-        uint64_t available = length - sizeof(ISCSIKitTaskResponse);
-        uint64_t dataLength = reply.bytesTransferred < available ? reply.bytesTransferred : available;
-        uint64_t copyLength = dataLength < bufferLength ? dataLength : bufferLength;
-        if (copyLength < dataLength) {
-            LOG("task %llu: read data %llu bytes truncated to buffer %llu",
-                reply.taskID, dataLength, bufferLength);
+    if (p.task.fTransferDirection == kISCSIKitRead && transferred > 0) {
+        if (p.address == 0 || transferred > p.length ||
+            transferred > length - sizeof(ISCSIKitTaskResponse)) {
+            LOG("task %llu: read data of %llu bytes cannot be delivered", reply.taskID, transferred);
+            completeSlot(this, ivars, slot, makeFailure(p.task, kSCSITaskStatus_No_Status));
+            return kIOReturnSuccess;
         }
-        if (copyLength > requested) {
-            copyLength = requested;
-        }
-        memcpy(reinterpret_cast<void *>(bufferAddress),
-               reinterpret_cast<const uint8_t *>(bytes) + sizeof(ISCSIKitTaskResponse),
-               copyLength);
-        delivered = copyLength;
-        if (copyLength < reply.bytesTransferred && copyLength < requested) {
-            deliveryFailed = true;
-        }
+        memcpy(reinterpret_cast<void *>(p.address),
+               reinterpret_cast<const uint8_t *>(bytes) + sizeof(ISCSIKitTaskResponse), transferred);
     }
-    OSSafeReleaseNULL(map);
-    OSSafeReleaseNULL(buffer);
-
-    SCSIUserParallelResponse response = {};
-    response.version = kScsiUserParallelTaskResponseCurrentVersion1;
-    response.fTargetID = task.fTargetID;
-    response.fControllerTaskIdentifier = reply.taskID;
+    SCSIUserParallelResponse response = makeResponse(p.task);
     response.fCompletionStatus = static_cast<SCSITaskStatus>(reply.status);
-    response.fServiceResponse = deliveryFailed
-        ? kSCSIServiceResponse_SERVICE_DELIVERY_OR_TARGET_FAILURE
-        : kSCSIServiceResponse_TASK_COMPLETE;
-    // Never more than requested nor more than delivered: the count is passed
-    // straight up to the syscall.
-    response.fBytesTransferred = deliveryFailed ? 0 : delivered;
+    response.fServiceResponse = kSCSIServiceResponse_TASK_COMPLETE;
+    response.fBytesTransferred = transferred;
     // senseLength is uint8_t, so it always fits kMaxSenseBufferSize (256).
     response.fSenseLength = reply.senseLength;
     memcpy(response.fSenseBuffer, reply.sense, reply.senseLength);
-
-    ParallelTaskCompletion(completion, response);
-    recordEvent(ivars, kISCSIKitEvCompleted, seq, reply.taskID, response.fCompletionStatus,
-                response.fBytesTransferred, response.fServiceResponse);
-    OSSafeReleaseNULL(completion);
+    completeSlot(this, ivars, slot, response);
     return kIOReturnSuccess;
 }
 
@@ -913,7 +834,7 @@ kern_return_t IMPL(iSCSIKitDext, UserReportInitiatorIdentifier)
 
 kern_return_t IMPL(iSCSIKitDext, UserReportHighestSupportedDeviceID)
 {
-    *id = 15;
+    *id = ISCSIKIT_MAX_TARGETS - 1;
     return kIOReturnSuccess;
 }
 
@@ -951,6 +872,23 @@ kern_return_t IMPL(iSCSIKitDext, UserMapHBAData)
 kern_return_t IMPL(iSCSIKitDext, UserInitializeController)
 {
     LOG("initialize controller");
+
+    // There is no hardware behind this controller. Saying so (27.3 and later)
+    // makes the kernel skip the DMA mapping of every task, which we never used
+    // and whose failure path can panic it. Only honoured from this method.
+    if (__builtin_available(driverkit 27.3, *)) {
+        OSDictionary * properties = OSDictionary::withCapacity(1);
+        if (!properties) {
+            return kIOReturnNoMemory;
+        }
+        properties->setObject(kIOPropertySoftwareIOKey, kOSBooleanTrue);
+        kern_return_t set = UserSetHBAProperties(properties);
+        properties->release();
+        LOG("software controller: 0x%x", set);
+        if (set != kIOReturnSuccess) {
+            return set;
+        }
+    }
 
     OSDictionary * constraints = OSDictionary::withCapacity(8);
     if (!constraints) {
@@ -1021,286 +959,147 @@ kern_return_t IMPL(iSCSIKitDext, UserStartController)
 
 #pragma mark - Task processing
 
+// Fetches the task's data buffer, and for a write copies the payload out. Only
+// legal inside UserProcessParallelTask. On failure the slot keeps whatever was
+// obtained; completeSlot releases it.
+static kern_return_t fillPayload(iSCSIKitDext * dext, TaskPayload & p)
+{
+    const SCSIUserParallelTask & task = p.task;
+    const uint64_t requested = task.fRequestedTransferCount;
+    if (task.fTransferDirection == kISCSIKitNoData || requested == 0) {
+        return kIOReturnSuccess;
+    }
+    if (requested > kMaxTransferSize) {
+        return kIOReturnMessageTooLarge;
+    }
+    kern_return_t ret;
+    // Same contract: a buffer we own and release before completing the task.
+    if (__builtin_available(driverkit 27.3, *)) {
+        ret = dext->UserCopyDataBuffer(task.fTargetID, task.fControllerTaskIdentifier, &p.buffer);
+    } else {
+        ret = dext->UserGetDataBuffer(task.fTargetID, task.fControllerTaskIdentifier, &p.buffer);
+    }
+    if (ret != kIOReturnSuccess || !p.buffer) {
+        return ret != kIOReturnSuccess ? ret : kIOReturnNoMemory;
+    }
+    ret = p.buffer->CreateMapping(0, 0, 0, 0, 0, &p.map);
+    if (ret != kIOReturnSuccess || !p.map) {
+        return ret != kIOReturnSuccess ? ret : kIOReturnVMError;
+    }
+    p.address = p.map->GetAddress();
+    p.length = p.map->GetLength();
+    if (p.address == 0 || p.length < requested) {
+        return kIOReturnUnderrun;
+    }
+    if (task.fTransferDirection == kISCSIKitWrite) {
+        // A write reaches the daemon whole or not at all.
+        p.staged = reinterpret_cast<uint8_t *>(IOMalloc(requested));
+        if (!p.staged) {
+            return kIOReturnNoMemory;
+        }
+        p.stagedLength = requested;
+        memcpy(p.staged, reinterpret_cast<const void *>(p.address), requested);
+    }
+    return kIOReturnSuccess;
+}
+
+// Runs on the default queue after UserProcessParallelTask has returned.
+static void publishTask(iSCSIKitDext * dext, iSCSIKitDext_IVars * v, uint64_t taskID, uint64_t seq)
+{
+    IOLockLock(v->lock);
+    TaskSlot * ended = v->table.publish(seq);
+    iSCSIKitUserClient * client = ended ? nullptr : v->userClient;
+    if (client) {
+        client->retain();
+    }
+    IOLockUnlock(v->lock);
+
+    if (!ended) {
+        bool notified = client && client->NotifyTaskPending(taskID, seq);
+        IOLockLock(v->lock);
+        if (notified) {
+            v->stats.notified++;
+        } else {
+            v->stats.notifyFailed++;
+            ended = v->table.fail(seq);
+        }
+        recordEventLocked(v, notified ? kISCSIKitEvNotifyOK : kISCSIKitEvNotifyNoCallback, seq,
+                          taskID, 0, 0);
+        IOLockUnlock(v->lock);
+    }
+    OSSafeReleaseNULL(client);
+    if (ended) {
+        failSlotAsync(dext, v, ended);
+    }
+}
+
+// Always answers Request_In_Process: every task, refused ones included, ends in
+// exactly one ParallelTaskCompletion after this has returned.
 kern_return_t IMPL(iSCSIKitDext, UserProcessParallelTask)
 {
-    // Fetch the data buffer here: UserGetDataBuffer is only legal inside
-    // UserProcessParallelTask. The slot keeps it until completion.
     const uint64_t taskID = parallelRequest.fControllerTaskIdentifier;
+    const uint64_t timeoutMs = parallelRequest.fTimeoutInMilliSec
+        ? parallelRequest.fTimeoutInMilliSec : kDefaultTimeoutMs;
+    const uint64_t now = nowNs();
+    *response = kSCSIServiceResponse_Request_In_Process;
+
+    TaskSlot * slot = nullptr;
     IOLockLock(ivars->lock);
     const uint64_t seq = ++ivars->nextSeq;
-    recordEventLocked(ivars, kISCSIKitEvReceived, seq, taskID,
-                      parallelRequest.fTransferDirection,
+    ivars->stats.received++;
+    recordEventLocked(ivars, kISCSIKitEvReceived, seq, taskID, parallelRequest.fTransferDirection,
                       parallelRequest.fRequestedTransferCount);
+    AdmitResult admitted = ivars->table.admit(parallelRequest.fTargetID, taskID, seq, now,
+                                              now + (timeoutMs + kDeadlineGraceMs) * kNsPerMs,
+                                              &slot);
+    bool arm = false;
+    if (admitted == AdmitResult::admitted) {
+        uint64_t held = 0;
+        for (uint32_t i = 0; i < kSlotCount; i++) {
+            held += ivars->table.at(i).state != TaskState::free_;
+        }
+        if (held > ivars->stats.maxPending) {
+            ivars->stats.maxPending = held;
+        }
+        recordEventLocked(ivars, kISCSIKitEvSlotReserved, seq, taskID, 0, held);
+        arm = !ivars->timerArmed;
+        ivars->timerArmed = true;
+    } else {
+        ivars->stats.refused++;
+        recordEventLocked(ivars, admitted == AdmitResult::noClient ? kISCSIKitEvNoClient
+                                                                   : kISCSIKitEvNoSlot,
+                          seq, taskID, 0, 0);
+    }
     IOLockUnlock(ivars->lock);
-    IOBufferMemoryDescriptor * buffer = nullptr;
-    IOAddressSegment range = {};
-    IOMemoryMap * map = nullptr;
-    uint64_t mapAddress = 0, mapLength = 0;
-    kern_return_t rangeRC = kIOReturnError, mapRC = kIOReturnError;
-    if (parallelRequest.fTransferDirection != kISCSIKitNoData &&
-        parallelRequest.fRequestedTransferCount > 0) {
-        kern_return_t ret = UserGetDataBuffer(parallelRequest.fTargetID,
-                                              parallelRequest.fControllerTaskIdentifier,
-                                              &buffer);
-        if (ret != kIOReturnSuccess || !buffer) {
-            LOG("task %llu: UserGetDataBuffer failed 0x%x (dir %u, %llu bytes requested)",
-                parallelRequest.fControllerTaskIdentifier, ret,
-                parallelRequest.fTransferDirection,
-                parallelRequest.fRequestedTransferCount);
-            recordEvent(ivars, kISCSIKitEvBufferFailed, seq, taskID,
-                        static_cast<uint32_t>(ret != kIOReturnSuccess ? ret : kIOReturnNoMemory), 0);
-            *response = kSCSIServiceResponse_SERVICE_DELIVERY_OR_TARGET_FAILURE;
-            return ret != kIOReturnSuccess ? ret : kIOReturnNoMemory;
-        }
-        // GetAddressRange is LOCALONLY: it reports the local state of a
-        // descriptor the dext created itself, so for a descriptor handed over
-        // by the kernel it can fail or report nothing useful. Keep its result
-        // for comparison, but reach the bytes through a real mapping.
-        rangeRC = buffer->GetAddressRange(&range);
-        mapRC = buffer->CreateMapping(0, 0, 0, 0, 0, &map);
-        if (mapRC == kIOReturnSuccess && map) {
-            mapAddress = map->GetAddress();
-            mapLength = map->GetLength();
-        }
-        if (mapAddress == 0 && range.address == 0) {
-            LOG("task %llu: no way to reach the data buffer (range 0x%x, map 0x%x)",
-                parallelRequest.fControllerTaskIdentifier, rangeRC, mapRC);
-        }
-    }
-
-    IOLockLock(ivars->lock);
-    if (!ivars->userClient) {
-        recordEventLocked(ivars, kISCSIKitEvNoClient, seq, taskID, kIOReturnNotReady, 0);
-        IOLockUnlock(ivars->lock);
-        OSSafeReleaseNULL(map);
-        OSSafeReleaseNULL(buffer);
-        *response = kSCSIServiceResponse_SERVICE_DELIVERY_OR_TARGET_FAILURE;
-        return kIOReturnNotReady;
-    }
-    TaskSlot * slot = nullptr;
-    for (auto & candidate : ivars->slots) {
-        if (candidate.state == SlotState::free_) {
-            slot = &candidate;
-            break;
-        }
+    if (arm) {
+        retain();
+        ivars->timerQueue->DispatchAsync(^{
+            armTimer(ivars);
+            release();
+        });
     }
     if (!slot) {
-        recordEventLocked(ivars, kISCSIKitEvNoSlot, seq, taskID, kIOReturnNoResources, 0);
-        IOLockUnlock(ivars->lock);
-        OSSafeReleaseNULL(map);
-        OSSafeReleaseNULL(buffer);
-        *response = kSCSIServiceResponse_SERVICE_DELIVERY_OR_TARGET_FAILURE;
-        return kIOReturnNoResources;
+        refuseAsync(this, ivars, parallelRequest, completion, seq);
+        return kIOReturnSuccess;
     }
-    slot->state = SlotState::pending;
-    slot->queuedAtNs = nowNs();
-    slot->seq = seq;
-    slot->task = parallelRequest;
+
+    // `admitting`: the payload is ours until publishTask.
+    slot->payload.task = parallelRequest;
     completion->retain();
-    slot->completion = completion;
-    slot->buffer = buffer;
-    slot->map = map;
-    // Prefer the address that is known to work for the inbound copy, and fall
-    // back to the mapping when GetAddressRange reported nothing usable.
-    slot->bufferAddress = range.address != 0 ? range.address : mapAddress;
-    slot->bufferLength = range.address != 0 ? range.length : mapLength;
-    slot->bufferIOVA = parallelRequest.fBufferIOVMAddr;
-    // Duplicate-task-ID detection: Apple DTS diagnoses zeroed write buffers
-    // as wrong-task lookups caused by reused controller task IDs.
-    uint64_t taskBit = (parallelRequest.fControllerTaskIdentifier >= 1 &&
-                        parallelRequest.fControllerTaskIdentifier <= 64)
-        ? (1ULL << (parallelRequest.fControllerTaskIdentifier - 1)) : 0;
-    bool duplicateID = taskBit != 0 && (ivars->activeTaskIDs & taskBit) != 0;
-    ivars->activeTaskIDs |= taskBit;
-
-    // Capture the write payload HERE, inside the documented context for
-    // UserGetDataBuffer, and never touch the buffer again afterwards.
-    slot->staged = nullptr;
-    slot->stagedLength = 0;
-    slot->firstNonzeroOffset = duplicateID ? 0xDEAD : 0x0;
-    if (parallelRequest.fTransferDirection == kISCSIKitWrite &&
-        parallelRequest.fRequestedTransferCount > 0) {
-        uint64_t stageLength = parallelRequest.fRequestedTransferCount;
-        // Count the payload through both routes before deciding, and publish
-        // the comparison: this is what tells us whether the kernel stages the
-        // outbound data somewhere GetAddressRange cannot see.
-        uint64_t rangeNonzero = 0, mapNonzero = 0;
-        if (range.address != 0 && stageLength <= range.length) {
-            const uint8_t * p = reinterpret_cast<const uint8_t *>(range.address);
-            for (uint64_t i = 0; i < stageLength; i++) {
-                rangeNonzero += p[i] != 0;
-            }
-        }
-        if (mapAddress != 0 && stageLength <= mapLength) {
-            const uint8_t * p = reinterpret_cast<const uint8_t *>(mapAddress);
-            for (uint64_t i = 0; i < stageLength; i++) {
-                mapNonzero += p[i] != 0;
-            }
-        }
-        // The counts above can match while the bytes differ, so compare the
-        // two routes byte by byte before claiming they agree.
-        uint64_t routeDiff = 0;
-        bool routesComparable = range.address != 0 && mapAddress != 0 &&
-            stageLength <= range.length && stageLength <= mapLength;
-        if (routesComparable) {
-            const uint8_t * a = reinterpret_cast<const uint8_t *>(range.address);
-            const uint8_t * b = reinterpret_cast<const uint8_t *>(mapAddress);
-            for (uint64_t i = 0; i < stageLength; i++) {
-                routeDiff += a[i] != b[i];
-            }
-        }
-        ivars->probeRouteDiffBytes += routeDiff;
-
-        // WRITE(10)/(12) carry a 4-byte LBA, WRITE(16) an 8-byte one.
-        uint64_t lba = 0;
-        const uint8_t * cdbBytes = parallelRequest.fCommandDescriptorBlock;
-        uint32_t lbaWidth = cdbBytes[0] == 0x8A ? 8 : 4;
-        for (uint32_t i = 0; i < lbaWidth; i++) {
-            lba = (lba << 8) | cdbBytes[2 + i];
-        }
-        uint32_t slotIndex = ivars->logIndex;
-        ivars->logOpcode[slotIndex] = cdbBytes[0];
-        ivars->logLBA[slotIndex] = lba;
-        ivars->logLength[slotIndex] = stageLength;
-        ivars->logRangeNZ[slotIndex] = rangeNonzero;
-        ivars->logMapNZ[slotIndex] = mapNonzero;
-        ivars->logDiff[slotIndex] = routesComparable ? routeDiff : 0xFFFFFFFF;
-        ivars->logIndex = (slotIndex + 1) % iSCSIKitDext_IVars::kProbeLog;
-        if (ivars->logCount < iSCSIKitDext_IVars::kProbeLog) {
-            ivars->logCount++;
-        }
-
-        ivars->probeWrites++;
-        ivars->probeRequested = stageLength;
-        ivars->probeRangeRC = static_cast<uint32_t>(rangeRC);
-        ivars->probeRangeLength = range.length;
-        ivars->probeRangeNonzero = rangeNonzero;
-        ivars->probeMapRC = static_cast<uint32_t>(mapRC);
-        ivars->probeMapLength = mapLength;
-        ivars->probeMapNonzero = mapNonzero;
-        ivars->probeTotalBytes += stageLength;
-        ivars->probeTotalNonzero += mapNonzero > rangeNonzero ? mapNonzero : rangeNonzero;
-        if (rangeNonzero == 0 && mapNonzero == 0) {
-            ivars->probeZeroPayloadWrites++;
-        }
-        if (rangeNonzero != mapNonzero) {
-            ivars->probeMismatches++;
-        }
-
-        // Stage from the route that actually carries the data; the mapping is
-        // the documented one, so it wins when both are usable.
-        uint64_t sourceAddress = 0, sourceLength = 0;
-        if (mapAddress != 0 && stageLength <= mapLength && (mapNonzero > 0 || rangeNonzero == 0)) {
-            sourceAddress = mapAddress;
-            sourceLength = mapLength;
-        } else if (range.address != 0) {
-            sourceAddress = range.address;
-            sourceLength = range.length;
-        }
-        // A write whose payload cannot be fully captured must FAIL, never be
-        // silently sent as zeros to the target.
-        if (sourceAddress == 0 || stageLength > sourceLength) {
-            slot->state = SlotState::free_;
-            slot->completion = nullptr;
-            OSSafeReleaseNULL(completion);
-            ivars->activeTaskIDs &= ~taskBit;
-            slot->map = nullptr;
-            slot->buffer = nullptr;
-            recordEventLocked(ivars, kISCSIKitEvBufferFailed, seq, taskID, kIOReturnNoMemory, 0);
-            IOLockUnlock(ivars->lock);
-            OSSafeReleaseNULL(map);
-            OSSafeReleaseNULL(buffer);
-            *response = kSCSIServiceResponse_SERVICE_DELIVERY_OR_TARGET_FAILURE;
-            return kIOReturnNoMemory;
-        }
-        uint8_t * staged = reinterpret_cast<uint8_t *>(IOMallocZero(stageLength));
-        if (!staged) {
-            slot->state = SlotState::free_;
-            slot->completion = nullptr;
-            OSSafeReleaseNULL(completion);
-            ivars->activeTaskIDs &= ~taskBit;
-            slot->map = nullptr;
-            slot->buffer = nullptr;
-            recordEventLocked(ivars, kISCSIKitEvBufferFailed, seq, taskID, kIOReturnNoMemory, 0);
-            IOLockUnlock(ivars->lock);
-            OSSafeReleaseNULL(map);
-            OSSafeReleaseNULL(buffer);
-            *response = kSCSIServiceResponse_SERVICE_DELIVERY_OR_TARGET_FAILURE;
-            return kIOReturnNoMemory;
-        }
-        memcpy(staged, reinterpret_cast<const void *>(sourceAddress), stageLength);
-        slot->staged = staged;
-        slot->stagedLength = stageLength;
-        for (uint64_t i = 0; i < stageLength; i++) {
-            if (staged[i] != 0) {
-                slot->firstNonzeroOffset = 0x1;
-                break;
-            }
-        }
+    slot->payload.completion = completion;
+    kern_return_t ret = fillPayload(this, slot->payload);
+    if (ret != kIOReturnSuccess) {
+        LOG("task %llu: no data buffer: 0x%x", taskID, ret);
+        IOLockLock(ivars->lock);
+        recordEventLocked(ivars, kISCSIKitEvBufferFailed, seq, taskID, static_cast<uint32_t>(ret), 0);
+        ivars->table.fail(seq);  // latched; publishTask completes it
+        IOLockUnlock(ivars->lock);
     }
-    iSCSIKitUserClient * client = ivars->userClient;
-    uint64_t pendingNow = 0;
-    for (auto & candidate : ivars->slots) {
-        pendingNow += candidate.state == SlotState::pending;
-    }
-    if (pendingNow > ivars->statMaxPending) {
-        ivars->statMaxPending = pendingNow;
-    }
-    bool publishStats = (++ivars->statReceived % 32) == 0;
-    recordEventLocked(ivars, kISCSIKitEvSlotReserved, seq, taskID, 0, pendingNow);
-    bool isWrite = parallelRequest.fTransferDirection == kISCSIKitWrite &&
-                   parallelRequest.fRequestedTransferCount > 0;
-    IOLockUnlock(ivars->lock);
-
-    if (isWrite) {
-        publishWriteProbe(this, ivars);
-    }
-    bool notified = client->NotifyTaskPending(taskID, seq);
-    // Fail the task here when no notification went out: otherwise it sits
-    // pending until something else notices it.
-    OSAction * orphanCompletion = nullptr;
-    IOBufferMemoryDescriptor * orphanBuffer = nullptr;
-    IOMemoryMap * orphanMap = nullptr;
-    IOLockLock(ivars->lock);
-    if (notified) {
-        ivars->statNotified++;
-        recordEventLocked(ivars, kISCSIKitEvNotifyOK, seq, taskID, 0, 0);
-    } else {
-        ivars->statNotifyFailed++;
-        publishStats = true;
-        recordEventLocked(ivars, kISCSIKitEvNotifyNoCallback, seq, taskID, kIOReturnNotReady, 0);
-        // Only if still pending: the stuck sweep may have dequeued it.
-        if (slot->state == SlotState::pending && slot->seq == seq) {
-            orphanCompletion = slot->completion;
-            orphanBuffer = slot->buffer;
-            orphanMap = slot->map;
-            if (slot->staged) {
-                IOFree(slot->staged, slot->stagedLength);
-            }
-            slot->staged = nullptr;
-            slot->stagedLength = 0;
-            slot->completion = nullptr;
-            slot->buffer = nullptr;
-            slot->map = nullptr;
-            slot->bufferAddress = 0;
-            slot->bufferLength = 0;
-            slot->bufferIOVA = 0;
-            slot->state = SlotState::free_;
-            ivars->activeTaskIDs &= ~taskBit;
-        }
-    }
-    IOLockUnlock(ivars->lock);
-    if (publishStats) {
-        publishTaskStats(this, ivars);
-    }
-    if (!notified && orphanCompletion) {
-        OSSafeReleaseNULL(orphanMap);
-        OSSafeReleaseNULL(orphanBuffer);
-        OSSafeReleaseNULL(orphanCompletion);
-        *response = kSCSIServiceResponse_SERVICE_DELIVERY_OR_TARGET_FAILURE;
-        return kIOReturnNotReady;
-    }
-    *response = kSCSIServiceResponse_Request_In_Process;
+    retain();
+    ivars->defaultQueue->DispatchAsync(^{
+        publishTask(this, ivars, taskID, seq);
+        release();
+    });
     return kIOReturnSuccess;
 }
 
@@ -1321,44 +1120,46 @@ void IMPL(iSCSIKitDext, UserProcessBundledParallelTasks)
 
 #pragma mark - SAM-2 task management
 
+// Not implemented: say so. The previous answer, 0, means Request_In_Process and
+// would leave the kernel waiting. Every task still ends by its own deadline.
+static kern_return_t rejectFunction(uint32_t * response)
+{
+    *response = kSCSIServiceResponse_FUNCTION_REJECTED;
+    return kIOReturnSuccess;
+}
+
 kern_return_t IMPL(iSCSIKitDext, UserAbortTaskRequest)
 {
     (void)theT; (void)theL; (void)theQ;
-    *response = 0;
-    return kIOReturnUnsupported;
+    return rejectFunction(response);
 }
 
 kern_return_t IMPL(iSCSIKitDext, UserAbortTaskSetRequest)
 {
     (void)theT; (void)theL;
-    *response = 0;
-    return kIOReturnUnsupported;
+    return rejectFunction(response);
 }
 
 kern_return_t IMPL(iSCSIKitDext, UserClearACARequest)
 {
     (void)theT; (void)theL;
-    *response = 0;
-    return kIOReturnUnsupported;
+    return rejectFunction(response);
 }
 
 kern_return_t IMPL(iSCSIKitDext, UserClearTaskSetRequest)
 {
     (void)theT; (void)theL;
-    *response = 0;
-    return kIOReturnUnsupported;
+    return rejectFunction(response);
 }
 
 kern_return_t IMPL(iSCSIKitDext, UserLogicalUnitResetRequest)
 {
     (void)theT; (void)theL;
-    *response = 0;
-    return kIOReturnUnsupported;
+    return rejectFunction(response);
 }
 
 kern_return_t IMPL(iSCSIKitDext, UserTargetResetRequest)
 {
     (void)theT;
-    *response = 0;
-    return kIOReturnUnsupported;
+    return rejectFunction(response);
 }

@@ -21,10 +21,10 @@ from collections import Counter, defaultdict
 CHAIN = ["dext:Received", "dext:SlotReserved", "dext:NotifyOK", "daemon:Callback",
          "dext:DequeueOK", "daemon:DequeueOK", "daemon:CompleteRC", "dext:Response",
          "dext:Completed"]
-# Failed inside UserProcessParallelTask: no slot survives, no Completed.
-SYNC_FAIL = {"dext:BufferFailed", "dext:NoClient", "dext:NoSlot", "dext:NotifyNoCallback"}
-# Failed later: must still reach Completed.
-ASYNC_FAIL = {"dext:DequeueFailed", "dext:DisconnectFailed", "daemon:TransportError"}
+# Failed, and must still reach Completed.
+FAIL = {"dext:BufferFailed", "dext:NoClient", "dext:NoSlot", "dext:NotifyNoCallback",
+        "dext:DequeueFailed", "dext:DisconnectFailed", "dext:DeadlineExpired",
+        "dext:ClientFenced", "daemon:TransportError"}
 # Recorded with seq=0: the dext was asked about a task it does not hold.
 NOT_FOUND = {"dext:DequeueNotFound", "dext:ResponseNotFound"}
 ONCE = ["dext:Received", "dext:Response", "dext:Completed"]
@@ -41,11 +41,7 @@ def problems_of(evs, bad_rc):
     problems = [f"{e} x{count[e]}" for e in ONCE if count[e] > 1]
     if not count["dext:Received"]:
         problems.append("missing dext:Received")
-    if SYNC_FAIL & set(evs):
-        if count["dext:Completed"]:
-            problems.append("failed synchronously and also Completed")
-        return problems, True
-    if ASYNC_FAIL & set(evs):
+    if FAIL & set(evs):
         if not count["dext:Completed"]:
             problems.append("missing dext:Completed")
         return problems, True

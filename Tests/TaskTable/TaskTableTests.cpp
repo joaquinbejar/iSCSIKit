@@ -127,11 +127,42 @@ static void endedWhileAdmitting()
     CHECK(mine && mine->reason == EndReason::deadline);  // the first reason
 }
 
-static void refusedAdmission()
+static void failedByTheDext()
 {
     Fixture f;
-    f.t.failAdmission(f.admit(1, 7));
-    CHECK(f.used() == 0 && !f.t.takeExpired(1000));
+    uint64_t s = f.admit(1, 7);
+    CHECK(!f.t.fail(s));  // still admitting: latched
+    Slot * mine = f.t.publish(s);
+    CHECK(mine && mine->reason == EndReason::failed);
+    s = f.pending(1, 8);
+    mine = f.t.fail(s);
+    CHECK(mine && mine->seq == s && !f.t.fail(s));
+}
+
+// Only an expired task the daemon really holds can still reach the disk.
+static void deliveredFlag()
+{
+    Fixture f;
+    f.pending(1, 7, 10);
+    Slot * s = f.t.takeExpired(10);
+    CHECK(s && !s->delivered);
+    f.inFlight(1, 8, 10);
+    s = f.t.takeExpired(10);
+    CHECK(s && s->delivered);
+    uint64_t late = f.pending(1, 9, 10);
+    CHECK(f.t.beginDequeue(f.epoch, 9, late));
+    CHECK(!f.t.takeExpired(10));
+    s = f.t.endDequeue(late, true);  // the caller must not hand it over
+    CHECK(s && !s->delivered);
+}
+
+static void zeroedMemoryIsAnEmptyTable()
+{
+    alignas(Table) static unsigned char raw[sizeof(Table)];
+    Table & t = *reinterpret_cast<Table *>(raw);
+    CHECK(!t.active() && !t.connected() && t.nextDeadline() == kNoDeadline);
+    CHECK(!t.takeExpired(UINT64_MAX - 1) && !t.takeOrphan());
+    CHECK(t.connect() == 1);
 }
 
 static void disconnectInEveryState()
@@ -321,15 +352,17 @@ static std::vector<Event> successors(const Model & m)
                 n.phase[i] = Model::returned;
                 if (auto * s = n.t.publish(seq)) n.own(s);
             });
-            step("refuse" + tag, [&](Model & n) {
-                n.phase[i] = Model::refused;
-                n.t.failAdmission(seq);
-            });
+            step("noBuffer" + tag, [&](Model & n) { CHECK(!n.t.fail(seq)); });
         }
         if (m.clientEpoch && !m.copying[i] && m.phase[i] != Model::unborn) {
             step("dequeue" + tag, [&](Model & n) {
                 n.copying[i] = n.t.beginDequeue(n.clientEpoch, n.id(i), seq) != nullptr;
                 if (n.copying[i]) n.deliveredEpoch[i] = n.clientEpoch;
+            });
+        }
+        if (m.phase[i] == Model::returned) {
+            step("notifyFailed" + tag, [&](Model & n) {
+                if (auto * s = n.t.fail(seq)) n.own(s);
             });
         }
         if (m.copying[i]) {
@@ -446,13 +479,15 @@ int main()
     deadlineAndResponseInBothOrders();
     lostNotification();
     endedWhileAdmitting();
-    refusedAdmission();
+    failedByTheDext();
+    deliveredFlag();
+    zeroedMemoryIsAnEmptyTable();
     disconnectInEveryState();
     secondClientIsRefusedAndEpochsDiffer();
     failedDequeue();
     foreignDequeue();
     fullTable();
     size_t distinct = explore(false), reused = explore(true);
-    std::printf("TaskTable: 12 cases, %zu + %zu states explored, all invariants hold\n",
+    std::printf("TaskTable: 14 cases, %zu + %zu states explored, all invariants hold\n",
                 distinct, reused);
 }

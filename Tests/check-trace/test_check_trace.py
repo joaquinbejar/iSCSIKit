@@ -73,7 +73,8 @@ class CheckTrace(unittest.TestCase):
         self.assert_bad([START], "nothing was verified")
 
     def test_recorded_failures_need_the_flag(self):
-        for steps in (["dext Received", "dext NoSlot"],
+        for steps in (["dext Received", "dext NoSlot", "dext Completed"],
+                      OK[:6] + ["dext DeadlineExpired", "dext ClientFenced", "dext Completed"],
                       ["dext Received", "dext SlotReserved", "dext DisconnectFailed",
                        "dext Completed"],
                       OK + ["daemon TransportError"]):
@@ -83,9 +84,10 @@ class CheckTrace(unittest.TestCase):
                 self.assertEqual(self.run_on(lines, "--allow-failures")[0], 0)
 
     def test_failure_never_closed(self):
-        self.assert_bad([START, *task(1, ["dext Received", "dext SlotReserved",
-                                          "dext DequeueFailed"])],
-                        "missing dext:Completed", "--allow-failures")
+        for step in ("dext DequeueFailed", "dext NoClient", "dext DeadlineExpired"):
+            with self.subTest(step):
+                self.assert_bad([START, *task(1, ["dext Received", step])],
+                                "missing dext:Completed", "--allow-failures")
 
     def test_earlier_daemon_history_is_skipped(self):
         history = "t=1001 src=daemon ev=Note dext ring overwrote 900 events (total lost 900)"

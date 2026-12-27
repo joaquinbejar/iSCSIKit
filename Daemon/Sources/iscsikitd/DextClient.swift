@@ -4,25 +4,39 @@ import IOKit
 
 enum DextClientError: Error, CustomStringConvertible {
     case serviceNotFound
+    case wrongVersion(kern_return_t)
     case ioKit(String, kern_return_t)
 
     var description: String {
         switch self {
         case .serviceNotFound:
             return "iSCSIKitDext service not found — is the driver extension installed and approved?"
+        case .wrongVersion(let code):
+            return "the active driver does not match this version of iSCSIKit; update or approve it in "
+                + "System Settings (0x\(String(UInt32(bitPattern: code), radix: 16)))"
         case .ioKit(let call, let code):
             return "\(call) failed: 0x\(String(UInt32(bitPattern: code), radix: 16))"
         }
     }
 }
 
-/// IOKit connection to the dext's user client. All calls must happen on one
-/// thread/queue; the async "task pending" callback fires on the notification
-/// port's dispatch queue.
-final class DextClient {
+extension Error {
+    /// The kern_return of a failed dext call.
+    var dextCode: UInt32 {
+        guard case .ioKit(_, let code)? = self as? DextClientError else {
+            return UInt32(bitPattern: KERN_FAILURE)
+        }
+        return UInt32(bitPattern: code)
+    }
+}
+
+/// IOKit connection to the dext's user client. Calls may come from any thread;
+/// the async "task pending" callback fires on `queue`.
+final class DextClient: @unchecked Sendable {
     private var connection: io_connect_t = 0
     private var notifyPort: IONotificationPortRef?
     private let queue: DispatchQueue
+    private(set) var epoch: UInt64 = 0
     var onTaskPending: ((_ taskID: UInt64, _ seq: UInt64) -> Void)?
 
     init(queue: DispatchQueue) throws {
@@ -36,6 +50,19 @@ final class DextClient {
 
         let ret = IOServiceOpen(service, mach_task_self_, 0, &connection)
         guard ret == KERN_SUCCESS else { throw DextClientError.ioKit("IOServiceOpen", ret) }
+        try hello()
+    }
+
+    private func hello() throws {
+        var input = [UInt64(ISCSIKIT_PROTOCOL_VERSION)]
+        var output: [UInt64] = [0, 0]
+        var count: UInt32 = 2
+        let ret = IOConnectCallScalarMethod(
+            connection, UInt32(kISCSIKitMethodHello.rawValue), &input, 1, &output, &count
+        )
+        // A driver older than Hello does not know the method at all.
+        guard ret == KERN_SUCCESS else { throw DextClientError.wrongVersion(ret) }
+        epoch = output[1]
     }
 
     deinit {
@@ -80,6 +107,28 @@ final class DextClient {
         }
     }
 
+    /// See kISCSIKitMethodClaimTarget. False: the id belongs to another LUN.
+    func claimTarget(_ targetID: UInt64, identity: UInt64) throws -> Bool {
+        var input = [targetID, identity]
+        let ret = IOConnectCallScalarMethod(
+            connection, UInt32(kISCSIKitMethodClaimTarget.rawValue), &input, 2, nil, nil
+        )
+        if ret == KERN_SUCCESS { return true }
+        // kIOReturnExclusiveAccess, kIOReturnBusy
+        if [0xE000_02C5, 0xE000_02D5].contains(UInt32(bitPattern: ret)) { return false }
+        throw DextClientError.ioKit("ClaimTarget", ret)
+    }
+
+    func stats() throws -> ISCSIKitStats {
+        var stats = ISCSIKitStats()
+        var length = MemoryLayout<ISCSIKitStats>.size
+        let ret = IOConnectCallStructMethod(
+            connection, UInt32(kISCSIKitMethodStats.rawValue), nil, 0, &stats, &length
+        )
+        guard ret == KERN_SUCCESS else { throw DextClientError.ioKit("Stats", ret) }
+        return stats
+    }
+
     func registerTarget(_ targetID: UInt64) throws {
         var input = [targetID]
         let ret = IOConnectCallScalarMethod(
@@ -99,15 +148,15 @@ final class DextClient {
     }
 
     /// Returns descriptor plus dataOut payload for writes.
-    func dequeueTask(_ taskID: UInt64) throws -> (ISCSIKitTaskDescriptor, Data) {
-        var input = [taskID]
+    func dequeueTask(_ taskID: UInt64, seq: UInt64) throws -> (ISCSIKitTaskDescriptor, Data) {
+        var input = [taskID, seq]
         let capacity = MemoryLayout<ISCSIKitTaskDescriptor>.size + Int(ISCSIKIT_MAX_TRANSFER)
         var buffer = [UInt8](repeating: 0, count: capacity)
         var length = capacity
 
         let ret = IOConnectCallMethod(
             connection, UInt32(kISCSIKitMethodDequeueTask.rawValue),
-            &input, 1,
+            &input, 2,
             nil, 0,
             nil, nil,
             &buffer, &length
@@ -120,7 +169,13 @@ final class DextClient {
         let descriptor = buffer.withUnsafeBytes {
             $0.load(as: ISCSIKitTaskDescriptor.self)
         }
-        let payload = Data(buffer[MemoryLayout<ISCSIKitTaskDescriptor>.size..<length])
+        // For large outputs IOKit reports the size of our buffer, not what the
+        // dext wrote, so the length comes from the descriptor.
+        guard UInt32(descriptor.direction) == kISCSIKitWrite.rawValue else { return (descriptor, Data()) }
+        let start = MemoryLayout<ISCSIKitTaskDescriptor>.size
+        let end = start + Int(descriptor.transferLength)
+        guard end <= length else { throw DextClientError.ioKit("DequeueTask short payload", KERN_FAILURE) }
+        let payload = Data(buffer[start..<end])
         return (descriptor, payload)
     }
 
