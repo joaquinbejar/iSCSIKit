@@ -483,7 +483,9 @@ kern_return_t iSCSIKitDext::DaemonClaimTarget(uint64_t targetID, uint64_t identi
     kern_return_t ret = kIOReturnSuccess;
     IOLockLock(ivars->lock);
     uint64_t current = ivars->targets[targetID].identity;
-    if (identity == 0) {
+    if (ivars->targets[targetID].draining) {
+        ret = kIOReturnBusy;  // still going away, even if it is the same LUN
+    } else if (identity == 0) {
         ret = current == 0 ? kIOReturnSuccess : kIOReturnBusy;
     } else if (current == 0) {
         ivars->targets[targetID].identity = identity;
@@ -506,7 +508,6 @@ kern_return_t iSCSIKitDext::DaemonRegisterTarget(uint64_t targetID)
     bool publish = claimed && !ivars->targets[targetID].published;
     if (publish) {
         ivars->targets[targetID].published = true;
-        ivars->targets[targetID].draining = false;
     }
     IOLockUnlock(ivars->lock);
     if (!publish) {
@@ -568,11 +569,17 @@ kern_return_t iSCSIKitDext::DaemonUnregisterTarget(uint64_t targetID)
     if (targetID >= ISCSIKIT_MAX_TARGETS) {
         return kIOReturnBadArgument;
     }
+    IOLockLock(ivars->lock);
+    bool already = ivars->targets[targetID].draining;
+    ivars->targets[targetID].draining = true;
+    IOLockUnlock(ivars->lock);
+    if (already) {
+        return kIOReturnSuccess;
+    }
     retain();
     ivars->targetOpsQueue->DispatchAsync(^{
         IOLockLock(ivars->lock);
         bool published = ivars->targets[targetID].published;
-        ivars->targets[targetID].draining = published;
         IOLockUnlock(ivars->lock);
         if (published) {
             drainTarget(this, ivars, targetID);
@@ -827,10 +834,7 @@ kern_return_t iSCSIKitDext::DaemonCompleteTask(uint64_t epoch, const void * byte
                reinterpret_cast<const uint8_t *>(bytes) + sizeof(ISCSIKitTaskResponse), transferred);
     }
     SCSIUserParallelResponse response = makeResponse(p.task);
-    // TASK SET FULL would park the task in the kernel until another one of the
-    // same target completes, and there may be none. BUSY is retried from above.
-    response.fCompletionStatus = reply.status == kSCSITaskStatus_TASK_SET_FULL
-        ? kSCSITaskStatus_BUSY : static_cast<SCSITaskStatus>(reply.status);
+    response.fCompletionStatus = static_cast<SCSITaskStatus>(reply.status);
     response.fServiceResponse = kSCSIServiceResponse_TASK_COMPLETE;
     response.fBytesTransferred = transferred;
     // senseLength is uint8_t, so it always fits kMaxSenseBufferSize (256).
@@ -1102,7 +1106,8 @@ static void publishTask(iSCSIKitDext * dext, iSCSIKitDext_IVars * v, uint64_t ta
 
 // Answers Request_In_Process: every task, refused ones included, ends in exactly
 // one ParallelTaskCompletion after this has returned. The exception is a target
-// being destroyed: a later completion might not find it, so the failure is
+// being destroyed, or gone (a sender may have been asleep since before): a later
+// completion might not find it, so the failure is
 // returned here and the kernel ends the task itself.
 kern_return_t IMPL(iSCSIKitDext, UserProcessParallelTask)
 {
@@ -1115,7 +1120,8 @@ kern_return_t IMPL(iSCSIKitDext, UserProcessParallelTask)
     TaskSlot * slot = nullptr;
     IOLockLock(ivars->lock);
     if (parallelRequest.fTargetID < ISCSIKIT_MAX_TARGETS &&
-        ivars->targets[parallelRequest.fTargetID].draining) {
+        (!ivars->targets[parallelRequest.fTargetID].published ||
+         ivars->targets[parallelRequest.fTargetID].draining)) {
         IOLockUnlock(ivars->lock);
         *response = kSCSIServiceResponse_SERVICE_DELIVERY_OR_TARGET_FAILURE;
         return kIOReturnSuccess;

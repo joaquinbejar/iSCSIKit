@@ -51,7 +51,8 @@ final class DextClient: @unchecked Sendable {
 
         let ret = IOServiceOpen(service, mach_task_self_, 0, &connection)
         guard ret == KERN_SUCCESS else { throw DextClientError.ioKit("IOServiceOpen", ret) }
-        if !anyVersion { try hello() }
+        // Build 39 wants a Hello before Retire, so it is always sent.
+        do { try hello() } catch { if !anyVersion { throw error } }
     }
 
     private func hello() throws {

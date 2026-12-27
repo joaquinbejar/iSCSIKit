@@ -229,11 +229,16 @@ public final class Initiator {
         return SHA256.hash(data: data).prefix(8).reduce(0) { $0 << 8 | UInt64($1) } | 1
     }
 
-    /// nil when the target does not have the page.
+    /// nil when the target says it does not have the page. Anything else is no
+    /// answer: taking it for one would give the LUN a wrong identity.
     private func vitalProductData(lun: Int32, page: UInt8) throws -> Data? {
         let result = try execute(lun: lun, cdb: Data([0x12, 1, page, 0, 255, 0]),
                                  direction: .read, transferLength: 255)
-        guard result.status == 0, result.dataIn.count > 4, result.dataIn[1] == page else { return nil }
+        if result.status == 0x02, result.sense.count > 2, result.sense[2] & 0x0F == 0x05 { return nil }
+        guard result.status == 0 else {
+            throw ISCSIError.libiscsi("INQUIRY page 0x\(String(page, radix: 16)): status \(result.status)")
+        }
+        guard result.dataIn.count > 4, result.dataIn[1] == page else { return nil }
         return result.dataIn
     }
 

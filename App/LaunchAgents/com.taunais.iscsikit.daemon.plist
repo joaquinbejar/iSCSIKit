@@ -25,5 +25,8 @@
 	<string>/tmp/iscsikitd.log</string>
 	<key>StandardErrorPath</key>
 	<string>/tmp/iscsikitd.log</string>
+	<!-- Unmounting takes time; being killed halfway cuts the disk off. -->
+	<key>ExitTimeOut</key>
+	<integer>180</integer>
 </dict>
 </plist>

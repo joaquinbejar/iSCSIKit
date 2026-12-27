@@ -401,10 +401,17 @@ final class SessionPump: @unchecked Sendable {
         guard !stopping else { return }
         stopping = true
         say("shutting down")
+        var unmounted: [String] = []
         for targetID in sessions.keys.sorted() {
-            guard let disk = MountedDisk.name(targetID: targetID),
-                  let reason = MountedDisk.unmount(disk) else { continue }
+            guard let disk = MountedDisk.name(targetID: targetID) else { continue }
+            guard let reason = MountedDisk.unmount(disk) else {
+                unmounted.append(disk)
+                continue
+            }
             logError("not stopping: \(disk) could not be unmounted: \(reason)")
+            for disk in unmounted + [disk] {
+                if let reason = MountedDisk.mount(disk) { logError("\(disk) stays unmounted: \(reason)") }
+            }
             stopping = false
             return
         }

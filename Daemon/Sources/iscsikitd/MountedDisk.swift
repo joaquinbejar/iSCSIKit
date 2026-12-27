@@ -28,10 +28,14 @@ enum MountedDisk {
 
     /// Unmounts every volume of the disk, APFS ones included. Returns why it
     /// could not, or nil.
-    static func unmount(_ disk: String) -> String? {
+    static func unmount(_ disk: String) -> String? { diskutil("unmountDisk", disk) }
+
+    static func mount(_ disk: String) -> String? { diskutil("mountDisk", disk) }
+
+    private static func diskutil(_ verb: String, _ disk: String) -> String? {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/sbin/diskutil")
-        process.arguments = ["unmountDisk", disk]
+        process.arguments = [verb, disk]
         let output = Pipe()
         process.standardOutput = output
         process.standardError = output
