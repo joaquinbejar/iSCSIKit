@@ -67,13 +67,18 @@ final class SessionPump: @unchecked Sendable {
         // libiscsi writes to the socket without asking for no signal: a reset
         // connection would kill the daemon, and with it every other disk.
         signal(SIGPIPE, SIG_IGN)
-        self.allowWrites = allowWrites
+        // No setting overrides this: the payload would reach the LUN as zeros.
+        let writable = allowWrites && ReadOnlyPolicy.writesSupported()
+        self.allowWrites = writable
         self.traceTasks = traceTasks
         trace = TraceLog(full: traceTasks)
         guard entries.count <= Int(ISCSIKIT_MAX_TARGETS) else {
             throw ISCSIError.libiscsi("at most \(ISCSIKIT_MAX_TARGETS) targets")
         }
-        if allowWrites {
+        if allowWrites && !writable {
+            say("WARNING: allowWrites is ignored: writing needs macOS 27.3 or later. Targets are read only")
+        }
+        if writable {
             say("WARNING: allowWrites is on: medium-modifying commands will reach the target")
         }
 
