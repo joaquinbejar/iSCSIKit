@@ -49,6 +49,8 @@ targets:
       - path: App
         excludes:
           - "LaunchAgents/*"
+      - path: Daemon/Sources/ISCSIKitCore/TargetSecrets.swift
+      - path: Daemon/Sources/ISCSIKitCore/KnownDisks.swift
       - path: App/AppIcon.icns
         buildPhase: resources
       - path: App/LaunchAgents/com.taunais.iscsikit.daemon.plist
@@ -64,8 +66,8 @@ targets:
       path: App/Info.plist
       properties:
         CFBundleIconFile: AppIcon
-        CFBundleShortVersionString: 0.2.2
-        CFBundleVersion: 5
+        CFBundleShortVersionString: 0.3.0
+        CFBundleVersion: 6
         LSMinimumSystemVersion: "15.0"
         NSHumanReadableCopyright: "© 2026 Joaquin Bejar Garcia. MIT License."
         NSLocalNetworkUsageDescription: "iSCSIKit connects to iSCSI targets on your local network to present their storage as disks."
@@ -80,6 +82,7 @@ targets:
         Release:
           CODE_SIGN_STYLE: Manual
           CODE_SIGN_IDENTITY: Developer ID Application
+          CODE_SIGN_ENTITLEMENTS: App/App-DeveloperID.entitlements
           PROVISIONING_PROFILE_SPECIFIER: iSCSIKit App Developer ID
           OTHER_CODE_SIGN_FLAGS: --timestamp
           CODE_SIGN_INJECT_BASE_ENTITLEMENTS: NO

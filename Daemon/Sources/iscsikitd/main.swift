@@ -237,6 +237,7 @@ do {
     case "serve":
         let entries: [DaemonConfig.TargetEntry]
         var allowWrites = false
+        var disks: URL?
         var traceTasks = false
         if arguments[2] == "--config" {
             let path = arguments.count > 3
@@ -245,12 +246,13 @@ do {
             let config = try DaemonConfig.load(from: path)
             entries = config.targets
             allowWrites = config.allowWrites ?? false
+            disks = KnownDisks.path(besides: path)
             traceTasks = config.traceTasks ?? false
             guard !entries.isEmpty else { fail("no targets in \(path.path)") }
         } else {
             entries = arguments[2...].map { DaemonConfig.TargetEntry(url: $0) }
         }
-        try SessionPump().run(entries: entries, allowWrites: allowWrites, traceTasks: traceTasks)
+        try SessionPump().run(entries: entries, allowWrites: allowWrites, traceTasks: traceTasks, knownDisks: disks)
     default:
         fail("unknown command: \(arguments[1])")
     }

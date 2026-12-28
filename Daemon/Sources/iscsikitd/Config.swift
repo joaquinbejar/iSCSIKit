@@ -1,4 +1,5 @@
 import Foundation
+import ISCSIKitCore
 
 /// On-disk daemon configuration, shared with the app: the app's Targets panel
 /// writes this file, `iscsikitd serve --config` reads it. Living in
@@ -11,6 +12,33 @@ struct DaemonConfig: Codable {
         /// Mutual CHAP: what the target must prove to us.
         var mutualUsername: String?
         var mutualPassword: String?
+        /// Written by the app. The passwords are then in the Keychain under
+        /// `id`, and `username` is the CHAP user, with no login in the URL.
+        var id: UUID?
+        var username: String?
+        var secretsInKeychain: Bool?
+        /// Overrides the file's own `allowWrites` for this target.
+        var allowWrites: Bool?
+
+        func resolve(_ parser: Initiator, keychain: (UUID) throws -> TargetSecrets? = TargetKeychain.load)
+        throws -> Initiator.TargetURL {
+            var result = try parser.parseURL(url)
+            var secrets = TargetSecrets(mutualPassword: mutualPassword)
+            if secretsInKeychain == true {
+                guard let id, let stored = try keychain(id) else {
+                    throw ISCSIError.libiscsi("no CHAP password in the Keychain for \(result.description): "
+                                              + "remove the target in the app and add it again")
+                }
+                secrets = stored
+            }
+            if let username, let password = secrets.password {
+                result = result.withCHAP(CHAPCredentials(username: username, password: password))
+            }
+            if let mutualUsername, let password = secrets.mutualPassword {
+                result = result.withMutualCHAP(CHAPCredentials(username: mutualUsername, password: password))
+            }
+            return result
+        }
     }
 
     var targets: [TargetEntry]
@@ -19,6 +47,7 @@ struct DaemonConfig: Codable {
     /// means the read-only policy stays on, which is the only safe default
     /// while the write path is being validated: a write that reached the LUN
     /// with a zeroed payload would corrupt it. Ignored before macOS 27.3.
+    /// Applies to the targets that do not have their own setting.
     var allowWrites: Bool?
 
     /// Logs every command with its decoded LBA and the status the target

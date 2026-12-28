@@ -116,6 +116,11 @@ public final class Initiator {
                       chap: chap, targetChap: credentials ?? targetChap)
         }
 
+        public func withCHAP(_ credentials: CHAPCredentials) -> TargetURL {
+            TargetURL(portal: portal, target: target, lun: lun,
+                      chap: credentials, targetChap: targetChap)
+        }
+
         public var description: String { "\(target) lun \(lun) @ \(portal)" }
     }
 

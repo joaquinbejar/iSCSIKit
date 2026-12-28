@@ -19,14 +19,19 @@ fault named in it and removes the file. To hit a specific transfer instead
 of filesystem metadata, write e.g. "slow write 1048576" or "drop read 1048576"
 to the file. The last field is the exact transfer length in bytes.
 """
-import argparse, os, socket, struct, threading
+import argparse, hashlib, hmac, os, socket, struct, threading
 
 parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
 parser.add_argument("--port", type=int, default=0)
 parser.add_argument("--mib", type=int, default=2)
 parser.add_argument("--control")
 parser.add_argument("--refuse-reset", action="store_true", help="answer resets with 'not supported'")
+parser.add_argument("--chap", nargs="+", metavar="TEXT",
+                    help="USER PASSWORD [OWN_USER OWN_PASSWORD]: refuse logins without them, and answer "
+                         "mutual CHAP with the second pair. Made-up values only: they show in ps")
 args = parser.parse_args() if __name__ == "__main__" else parser.parse_args([])
+if args.chap and len(args.chap) not in (2, 4):
+    parser.error("--chap takes two or four values")
 
 BLOCK, BLOCKS = 512, args.mib * 2048
 FAULTS = {1000: "drop", 1001: "hang", 1002: "silent", 1003: "late", 1004: "slow", 1005: "short"}
@@ -94,6 +99,8 @@ class Connection:
         self.recv_limit = 8192
         self.send_limit = 8192
         self.burst = 262144
+        self.challenge = None
+        self.authenticated = not args.chap
 
     def send(self, opcode, flags, itt, status=0, data=b"", ttt=0, tail=b"", isid=b"\0" * 8, count=True,
              response=0):
@@ -103,9 +110,47 @@ class Connection:
             self.stat += 1
         self.s.sendall(h + data + b"\0" * (-len(data) % 4))
 
+    def authenticate(self, keys):
+        """One step of CHAP with MD5 (RFC 7143, 12.1.3). None: refused."""
+        def digest(number, password, challenge):
+            return hashlib.md5(bytes([number]) + password.encode() + challenge).digest()
+
+        def binary(text):
+            return bytes.fromhex(text[2:]) if text[:2].lower() == "0x" else b""
+
+        if "CHAP" in keys.get("AuthMethod", "").split(","):
+            return ["AuthMethod=CHAP"]
+        if "5" in keys.get("CHAP_A", "").split(","):
+            self.challenge = os.urandom(16)
+            return ["CHAP_A=5", "CHAP_I=7", "CHAP_C=0x" + self.challenge.hex()]
+        if self.challenge is None or "CHAP_R" not in keys:
+            return None
+        challenge, self.challenge = self.challenge, None
+        user, password = args.chap[:2]
+        if keys.get("CHAP_N") != user or not hmac.compare_digest(
+                binary(keys["CHAP_R"]), digest(7, password, challenge)):
+            return None
+        if "CHAP_C" in keys and len(args.chap) < 4:
+            return None
+        self.authenticated = True
+        if "CHAP_C" not in keys:
+            return []
+        proof = digest(int(keys["CHAP_I"], 0), args.chap[3], binary(keys["CHAP_C"]))
+        return ["CHAP_N=" + args.chap[2], "CHAP_R=0x" + proof.hex()]
+
     def login(self, h, data):
         self.cmd = struct.unpack(">I", h[24:28])[0]
         answer = []
+        if not self.authenticated:
+            itt = struct.unpack(">I", h[16:20])[0]
+            answer = self.authenticate(dict(item.split("=", 1) for item in data.decode().split("\0") if item))
+            if answer is None:
+                say("refused")
+                self.send(0x23, h[1] & 0x0C, itt, isid=h[8:14] + b"\0\0", tail=b"\2\1")
+                raise ConnectionError
+            # Only the step that proves the password may leave this stage.
+            return self.send(0x23, h[1] & (0x8F if self.authenticated else 0x0C), itt,
+                             isid=h[8:14] + b"\0\0", data="".join(a + "\0" for a in answer).encode())
         for item in filter(None, data.decode().split("\0")):
             key, value = item.split("=", 1)
             if key in ("AuthMethod", "HeaderDigest", "DataDigest"):

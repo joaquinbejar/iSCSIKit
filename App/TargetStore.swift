@@ -3,9 +3,14 @@ import Foundation
 struct ISCSITarget: Identifiable, Codable, Equatable {
     var id = UUID()
     var name: String
-    var url: String  // iscsi://[user[%pass]@]host[:port]/target-iqn/lun
+    var url: String  // iscsi://host[:port]/target-iqn/lun
+    var username: String?
     var mutualUsername: String?
+    /// Only in lists saved before 0.3.0, or when the Keychain refused it.
     var mutualPassword: String?
+    var secretsInKeychain: Bool?
+    /// nil: as the daemon config says for every target.
+    var allowWrites: Bool?
 
     /// The URL without the CHAP user and password. A password may contain any
     /// character, "/" included, and an IQN never contains "@".
@@ -13,12 +18,34 @@ struct ISCSITarget: Identifiable, Codable, Equatable {
         guard let at = url.lastIndex(of: "@") else { return url }
         return "iscsi://" + url[url.index(after: at)...]
     }
+
+    /// Takes the login out of the URL and returns the passwords, or nil if
+    /// there are none here.
+    mutating func extractSecrets() -> TargetSecrets? {
+        var secrets = TargetSecrets(mutualPassword: mutualPassword)
+        if let at = url.lastIndex(of: "@"), url.hasPrefix("iscsi://") {
+            let login = url[url.index(url.startIndex, offsetBy: 8)..<at]
+                .split(separator: "%", maxSplits: 1, omittingEmptySubsequences: false)
+            username = String(login[0])
+            if login.count == 2 { secrets.password = String(login[1]) }
+            url = displayAddress
+        }
+        mutualPassword = nil
+        return secrets == TargetSecrets() ? nil : secrets
+    }
+}
+
+/// Where the passwords go. The tests use another one.
+struct SecretStore {
+    var save: (TargetSecrets, UUID) throws -> Void = TargetKeychain.save
+    var load: (UUID) throws -> TargetSecrets? = TargetKeychain.load
+    var delete: (UUID) throws -> Void = TargetKeychain.delete
 }
 
 /// Persists the configured targets as the daemon's config file
 /// (~/Library/Application Support/iSCSIKit/targets.json), so the app's list
 /// and `iscsikitd serve --config` — including the launchd agent — always see
-/// the same targets.
+/// the same targets. Passwords go to the Keychain.
 @MainActor
 final class TargetStore: ObservableObject {
     static var configPath: URL {
@@ -26,44 +53,110 @@ final class TargetStore: ObservableObject {
             .appendingPathComponent("iSCSIKit/targets.json")
     }
 
-    @Published var targets: [ISCSITarget] {
-        didSet { save() }
-    }
+    @Published private(set) var targets: [ISCSITarget]
+    @Published private(set) var knownDisks = KnownDisks()
+    @Published var problem: String?
 
-    init() {
+    private let path: URL
+    private let defaults: UserDefaults
+    private let secrets: SecretStore
+
+    init(path: URL = TargetStore.configPath, defaults: UserDefaults = .standard,
+         secrets: SecretStore = SecretStore()) {
+        self.path = path
+        self.defaults = defaults
+        self.secrets = secrets
         // The daemon config is the source of truth; UserDefaults keeps the
         // display names and ids that the JSON schema doesn't carry.
-        if let data = UserDefaults.standard.data(forKey: "targets"),
+        if let data = defaults.data(forKey: "targets"),
            let decoded = try? JSONDecoder().decode([ISCSITarget].self, from: data) {
             targets = decoded
         } else {
             targets = []
         }
         // No save() here: launching the app must not rewrite a daemon config
-        // edited outside the UI. The file is written only on real changes.
-        Self.restrictAccess(to: Self.configPath)
+        // edited outside the UI. Only passwords are moved out of it.
+        Self.restrictAccess(to: path)
+        moveSecretsToKeychain()
+        reloadKnownDisks()
     }
 
-    func add(name: String, url: String, mutualUsername: String? = nil,
-             mutualPassword: String? = nil) {
-        targets.append(ISCSITarget(
-            name: name, url: url,
-            mutualUsername: mutualUsername?.isEmpty == false ? mutualUsername : nil,
-            mutualPassword: mutualPassword?.isEmpty == false ? mutualPassword : nil))
+    /// False, with `problem` set, when the passwords could not be stored.
+    func add(name: String, url: String, username: String = "", password: String = "",
+             mutualUsername: String = "", mutualPassword: String = "") -> Bool {
+        var target = ISCSITarget(name: name, url: url, allowWrites: false)
+        var found = target.extractSecrets() ?? TargetSecrets()
+        if !username.isEmpty {
+            target.username = username
+            found.password = password
+        }
+        if !mutualUsername.isEmpty {
+            target.mutualUsername = mutualUsername
+            found.mutualPassword = mutualPassword
+        }
+        if found != TargetSecrets() {
+            do { try secrets.save(found, target.id) } catch {
+                problem = "The target was not added because its password could not be stored. \(error)"
+                return false
+            }
+            target.secretsInKeychain = true
+        }
+        problem = nil
+        targets.append(target)
+        save()
+        return true
     }
 
     func remove(_ target: ISCSITarget) {
         targets.removeAll { $0.id == target.id }
-    }
-
-    private func save() {
-        if let data = try? JSONEncoder().encode(targets) {
-            UserDefaults.standard.set(data, forKey: "targets")
+        save()
+        guard target.secretsInKeychain == true else { return }
+        do { try secrets.delete(target.id) } catch {
+            problem = "The password of \(target.name) is still in the Keychain. \(error)"
         }
-        writeDaemonConfig()
     }
 
-    /// The file holds CHAP passwords: only its owner may read it.
+    // MARK: - Writing
+
+    func allowsWrites(_ target: ISCSITarget) -> Bool {
+        target.allowWrites ?? (readConfig()?["allowWrites"] as? Bool ?? false)
+    }
+
+    func setAllowsWrites(_ allowed: Bool, for target: ISCSITarget) {
+        guard let index = targets.firstIndex(where: { $0.id == target.id }) else { return }
+        targets[index].allowWrites = allowed
+        save()
+    }
+
+    // MARK: - Known disks
+
+    func reloadKnownDisks() {
+        do { knownDisks = try KnownDisks.load(from: KnownDisks.path(besides: path)) } catch {
+            problem = "The record of known disks cannot be read. \(error.localizedDescription)"
+        }
+    }
+
+    func isReplaced(_ target: ISCSITarget) -> Bool {
+        KnownDisks.key(url: target.url).flatMap { knownDisks.disks[$0]?.replacement } != nil
+    }
+
+    func confirmReplacement(_ target: ISCSITarget) {
+        reloadKnownDisks()
+        guard let key = KnownDisks.key(url: target.url) else { return }
+        var changed = knownDisks
+        changed.confirmReplacement(at: key)
+        do {
+            try changed.save(to: KnownDisks.path(besides: path))
+            knownDisks = changed
+        } catch {
+            problem = "The disk could not be confirmed. \(error.localizedDescription)"
+        }
+    }
+
+    // MARK: - Files
+
+    /// The file may hold CHAP passwords written by hand or by an older
+    /// version: only its owner may read it.
     static func restrictAccess(to path: URL) {
         guard FileManager.default.fileExists(atPath: path.path) else { return }
         do {
@@ -73,36 +166,83 @@ final class TargetStore: ObservableObject {
         }
     }
 
-    private func writeDaemonConfig() {
-        struct Entry: Codable {
-            var name: String?
-            var url: String
-            var mutualUsername: String?
-            var mutualPassword: String?
+    /// Versions before 0.3.0 kept them in both files. Each one is removed only
+    /// after reading it back from the Keychain.
+    private func moveSecretsToKeychain() {
+        var moved = false
+        for index in targets.indices {
+            let old = targets[index]
+            var new = old
+            guard let found = new.extractSecrets() else { continue }
+            do {
+                try secrets.save(found, new.id)
+                guard try secrets.load(new.id) == found else { throw CocoaError(.fileReadCorruptFile) }
+            } catch {
+                problem = "The password of \(old.name) is still stored unencrypted. \(error)"
+                continue
+            }
+            new.secretsInKeychain = true
+            // The file goes first: if it fails, the next launch tries again.
+            guard replaceInConfig(old, with: new) else { continue }
+            targets[index] = new
+            moved = true
         }
+        if moved { saveList() }
+    }
 
-        let path = Self.configPath
-        let entries = targets.map {
-            Entry(name: $0.name, url: $0.url,
-                  mutualUsername: $0.mutualUsername, mutualPassword: $0.mutualPassword)
+    /// Replaces one entry and leaves the rest of the file as it is.
+    private func replaceInConfig(_ old: ISCSITarget, with new: ISCSITarget) -> Bool {
+        guard FileManager.default.fileExists(atPath: path.path) else { return true }
+        guard var root = readConfig(), var entries = root["targets"] as? [[String: Any]] else {
+            problem = "The password of \(old.name) is still stored unencrypted: the daemon config cannot be read."
+            return false
         }
         do {
-            try FileManager.default.createDirectory(
-                at: path.deletingLastPathComponent(), withIntermediateDirectories: true)
-            // Preserve keys the UI does not manage (allowWrites, traceTasks…).
-            var root: [String: Any] = [:]
-            if let existing = try? Data(contentsOf: path),
-               let object = try? JSONSerialization.jsonObject(with: existing) as? [String: Any] {
-                root = object
+            for index in entries.indices where entries[index]["url"] as? String == old.url
+                && entries[index]["mutualPassword"] as? String == old.mutualPassword {
+                let written = entries[index]["allowWrites"]
+                entries[index] = try Self.entry(new)
+                entries[index]["allowWrites"] = written
             }
-            let encoded = try JSONEncoder().encode(entries)
-            root["targets"] = try JSONSerialization.jsonObject(with: encoded)
-            let data = try JSONSerialization.data(withJSONObject: root,
-                                                  options: [.prettyPrinted, .sortedKeys])
-            try data.write(to: path, options: .atomic)
-            Self.restrictAccess(to: path)
+            root["targets"] = entries
+            try writeConfig(root)
+            return true
         } catch {
-            NSLog("iSCSIKit: failed to write daemon config: \(error)")
+            problem = "The password of \(old.name) is still stored unencrypted. \(error.localizedDescription)"
+            return false
         }
+    }
+
+    private func save() {
+        saveList()
+        do {
+            // Preserve keys the UI does not manage (allowWrites, traceTasks…).
+            var root = readConfig() ?? [:]
+            root["targets"] = try targets.map(Self.entry)
+            try writeConfig(root)
+        } catch {
+            problem = "The target list could not be saved. \(error.localizedDescription)"
+        }
+    }
+
+    private func saveList() {
+        if let data = try? JSONEncoder().encode(targets) { defaults.set(data, forKey: "targets") }
+    }
+
+    private static func entry(_ target: ISCSITarget) throws -> [String: Any] {
+        try JSONSerialization.jsonObject(with: JSONEncoder().encode(target)) as? [String: Any] ?? [:]
+    }
+
+    private func readConfig() -> [String: Any]? {
+        guard let data = try? Data(contentsOf: path) else { return nil }
+        return try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+    }
+
+    private func writeConfig(_ root: [String: Any]) throws {
+        try FileManager.default.createDirectory(
+            at: path.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let data = try JSONSerialization.data(withJSONObject: root, options: [.prettyPrinted, .sortedKeys])
+        try data.write(to: path, options: .atomic)
+        Self.restrictAccess(to: path)
     }
 }
