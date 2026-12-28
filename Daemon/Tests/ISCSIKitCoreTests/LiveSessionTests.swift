@@ -19,6 +19,7 @@ final class LiveSessionTests: XCTestCase, @unchecked Sendable {
                         chap: CHAPCredentials? = nil, targetChap: CHAPCredentials? = nil) throws {
         let script = URL(fileURLWithPath: #filePath)
             .appendingPathComponent("../../../../Tests/fake-target/fake_target.py").standardized
+        if target?.isRunning == true { target.terminate() }  // the one from setUp
         target = Process()
         target.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
         target.arguments = [script.path] + arguments
