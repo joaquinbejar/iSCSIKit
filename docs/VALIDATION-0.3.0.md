@@ -19,8 +19,21 @@ mismo código de lista de targets y Llavero, sobre archivos propios.
 El CHAP mutuo solo se probó contra el target de pruebas local, igual que el
 rechazo de un target que no demuestra conocer su contraseña.
 
+## App 0.3.0 instalada (extensión 48)
+
+La extensión 47 se sustituyó por la 48 sin reiniciar.
+
+* **Disco en memoria con CHAP:** un target nuevo empieza en solo lectura y no
+  le llega ninguna escritura; con la escritura activada, 64 MiB verificados.
+  Con el daemon matado, uno lanzado por `launchd` leyó el Llavero y siguió con
+  el mismo volumen; matado otra vez, `launchd` lo relanzó solo. `verifyVolume`
+  devolvió 0 y la parada normal no lo volvió a arrancar.
+* **LUN del ASUSTOR, sin CHAP:** 128 MiB verificados, daemon matado durante las
+  escrituras, reconexión y modo de solo lectura. Los 46 archivos sincronizados
+  coincidieron por SHA256.
+
 ## Sin probar
 
 Los botones de la ventana en la app instalada, el agente de inicio de sesión
-leyendo el Llavero, una LUN sustituida o ampliada de verdad en el NAS, CHAP
+registrado desde la app (se usó un trabajo de `launchd` equivalente), una LUN sustituida o ampliada de verdad en el NAS, CHAP
 mutuo con un NAS y otros modelos de NAS.
