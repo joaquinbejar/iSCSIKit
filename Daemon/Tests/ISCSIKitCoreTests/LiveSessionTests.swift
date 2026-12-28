@@ -15,7 +15,8 @@ final class LiveSessionTests: XCTestCase, @unchecked Sendable {
 
     override func setUpWithError() throws { try launch() }
 
-    private func launch(_ arguments: [String] = [], writable: Bool = true) throws {
+    private func launch(_ arguments: [String] = [], writable: Bool = true,
+                        chap: CHAPCredentials? = nil, targetChap: CHAPCredentials? = nil) throws {
         let script = URL(fileURLWithPath: #filePath)
             .appendingPathComponent("../../../../Tests/fake-target/fake_target.py").standardized
         target = Process()
@@ -30,7 +31,7 @@ final class LiveSessionTests: XCTestCase, @unchecked Sendable {
         try target.run()
         XCTAssertTrue(wait { self.events("port").count == 1 })
         let url = Initiator.TargetURL(portal: "127.0.0.1:\(events("port")[0])", target: "iqn.test:t",
-                                      lun: 0, chap: nil, targetChap: nil)
+                                      lun: 0, chap: chap, targetChap: targetChap)
         let queue = queue
         worker = SessionWorker(
             makeTransport: { LibiscsiTransport(url: url, queue: queue, endEarlierCommands: writable) },
@@ -58,6 +59,37 @@ final class LiveSessionTests: XCTestCase, @unchecked Sendable {
         let grown = TargetCapacity(blocks: capacity.blocks + 1, blockSize: capacity.blockSize)
         XCTAssertNotEqual(identity, try initiator.identity(of: url, capacity: grown))
         initiator.disconnect()
+    }
+
+    func testCHAP() throws {
+        let mine = CHAPCredentials(username: "me", password: "s3%cr/et-made-up")
+        let theirs = CHAPCredentials(username: "nas", password: "m1rr@r-made-up")
+        let one = ["--chap", mine.username, mine.password]
+        let both = one + [theirs.username, theirs.password]
+        func attempt(_ arguments: [String], _ chap: CHAPCredentials?, _ targetChap: CHAPCredentials? = nil,
+                     accepted: Bool, line: UInt = #line) {
+            tearDown()
+            worker = nil
+            forget()
+            do {
+                try launch(arguments, chap: chap, targetChap: targetChap)
+                XCTAssertTrue(accepted, "logged in", line: line)
+                let seq = submit(lba: 0, write: 0x5A)
+                guard case .answered(let raw)? = outcome(seq) else { return XCTFail("no answer", line: line) }
+                XCTAssertEqual(raw.status, 0, line: line)
+            } catch {
+                XCTAssertFalse(accepted, "\(error)", line: line)
+                for secret in [mine.password, theirs.password, "another-made-up"] {
+                    XCTAssertFalse("\(error)".contains(secret), line: line)
+                }
+            }
+        }
+        func wrong(_ user: String) -> CHAPCredentials { .init(username: user, password: "another-made-up") }
+        attempt(one, mine, accepted: true)
+        attempt(one, wrong("me"), accepted: false)
+        attempt(one, nil, accepted: false)
+        attempt(both, mine, theirs, accepted: true)
+        attempt(both, mine, wrong("nas"), accepted: false)  // the target proves nothing
     }
 
     private func forget() {
