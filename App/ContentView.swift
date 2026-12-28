@@ -43,7 +43,7 @@ struct ContentView: View {
                         HStack {
                             VStack(alignment: .leading) {
                                 Text(target.name).font(.headline)
-                                Text(target.url)
+                                Text(target.displayAddress)
                                     .font(.caption.monospaced())
                                     .foregroundStyle(.secondary)
                                     .textSelection(.enabled)

@@ -29,6 +29,22 @@ final class InitiatorTests: XCTestCase {
     }
 }
 
+final class URLErrorTests: XCTestCase {
+    func testInvalidURLDoesNotRevealThePassword() throws {
+        let parser = try Initiator()
+        for url in ["iscsi://user%s3cret@host", "iscsi://user%s3/cr@et@host/iqn.test:t",
+                    "http://user%s3cret@host/iqn.test:t/0"] {
+            XCTAssertThrowsError(try parser.parseURL(url)) { error in
+                let text = "\(error)"
+                XCTAssertTrue(text.contains("host"), text)
+                for secret in ["user%", "s3", "cret", "cr@et"] {
+                    XCTAssertFalse(text.contains(secret), text)
+                }
+            }
+        }
+    }
+}
+
 final class ReadOnlyPolicyTests: XCTestCase {
     /// A CDB of the given opcode with the rest zeroed.
     private func cdb(_ opcode: UInt8, sa: UInt8? = nil) -> [UInt8] {

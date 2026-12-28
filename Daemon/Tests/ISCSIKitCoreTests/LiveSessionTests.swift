@@ -258,6 +258,11 @@ final class LiveSessionTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(getsockopt(pair[1], SOL_SOCKET, SO_NWRITE, &outstanding, &optionSize), 0)
         XCTAssertTrue(outstanding > window, "no unsent data to discard")
         LibiscsiTransport.abort(pair[1])  // `copy` is still open
+        // macOS can lose the reset when the peer's window is full. The peer then
+        // hears nothing, which is fine: it must only never see an orderly end.
+        var patience = timeval(tv_sec: 1, tv_usec: 0)
+        XCTAssertEqual(setsockopt(peer, SOL_SOCKET, SO_RCVTIMEO, &patience,
+                                  socklen_t(MemoryLayout<timeval>.size)), 0)
         var received = 0, last = 0
         var buffer = [UInt8](repeating: 0, count: 65_536)
         repeat {
@@ -266,7 +271,7 @@ final class LiveSessionTests: XCTestCase, @unchecked Sendable {
         } while last > 0
         let readError = errno
         XCTAssertEqual(last, -1, "closed in order, so everything was delivered")
-        XCTAssertEqual(readError, ECONNRESET)
+        XCTAssertTrue([ECONNRESET, EAGAIN].contains(readError), "errno \(readError)")
         XCTAssertLessThan(received, queued)
     }
 

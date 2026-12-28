@@ -1,5 +1,5 @@
 #!/bin/bash
-# Every test that needs no driver, no network and no LUN. Suites run in parallel.
+# Every test that needs no driver, no LUN and no network beyond 127.0.0.1. Suites run in parallel.
 set -u
 cd "$(dirname "$0")/.."
 out=$(mktemp -d)
@@ -17,9 +17,13 @@ agent() {
     swiftc -swift-version 6 App/AgentShutdown.swift Tests/AgentShutdown/AgentShutdownTests.swift \
         -o "$out/agent" && "$out/agent"
 }
-daemon() { (cd Daemon && PKG_CONFIG_PATH=/opt/homebrew/lib/pkgconfig swift test --skip LiveSessionTests); }
+target_store() {
+    swiftc -swift-version 6 App/TargetStore.swift Tests/TargetStore/TargetStoreTests.swift \
+        -o "$out/target-store" && "$out/target-store"
+}
+daemon() { (cd Daemon && PKG_CONFIG_PATH=/opt/homebrew/lib/pkgconfig swift test); }
 
-suites=(task_table check_trace fake_target agent daemon)
+suites=(task_table check_trace fake_target agent target_store daemon)
 pids=()
 for s in "${suites[@]}"; do
     "$s" >"$out/$s.log" 2>&1 &

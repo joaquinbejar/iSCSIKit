@@ -121,7 +121,13 @@ public final class Initiator {
 
     /// Parses a full iSCSI URL with libiscsi's own parser.
     public func parseURL(_ url: String) throws -> TargetURL {
-        guard let parsed = iscsi_parse_full_url(context, url) else { throw lastError() }
+        guard let parsed = iscsi_parse_full_url(context, url) else {
+            // libiscsi quotes the URL in its message, password included, and
+            // this one ends up in the log.
+            let address = url.lastIndex(of: "@").map { "iscsi://" + url[url.index(after: $0)...] } ?? url
+            throw ISCSIError.libiscsi("invalid iSCSI URL \(address): "
+                + "expected iscsi://[<user>[%<password>]@]<host>[:<port>]/<target-iqn>/<lun>")
+        }
         defer { iscsi_destroy_url(parsed) }
         let value = parsed.pointee
         let portal = withUnsafeBytes(of: value.portal) { String(decoding: $0.prefix(while: { $0 != 0 }), as: UTF8.self) }
