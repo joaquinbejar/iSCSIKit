@@ -90,11 +90,11 @@ older controller path.
 Download the notarized DMG from the
 [latest release](https://github.com/joaquinbejar/iSCSIKit/releases), drag
 iSCSIKit to Applications, launch it, click "Install Driver" and approve it in
-System Settings, then add your target and Connect All. The preview is
+System Settings, then add your target and Connect All. Targets are
 read only by default (see Status). `docs/SIGNING.md` explains how to verify
 the signatures and entitlements of any build.
 
-Version 0.2.0 ships driver build 45. Its code is that of build 44; only the
+Version 0.2.1 ships driver build 46. Its code is that of build 44; only the
 version numbers changed. Before upgrading, choose **Disconnect** and remove
 the login agent if you installed it.
 
