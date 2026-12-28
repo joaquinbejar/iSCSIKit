@@ -2,7 +2,7 @@ import SwiftUI
 
 struct ContentView: View {
     @EnvironmentObject private var extensionManager: ExtensionManager
-    @StateObject private var targetStore = TargetStore()
+    @StateObject private var targetStore: TargetStore
     @StateObject private var daemon = DaemonController()
 
     @State private var newName = ""
@@ -13,6 +13,10 @@ struct ContentView: View {
     @State private var newMutualPass = ""
     @State private var enablingWrites: ISCSITarget?
     @State private var confirmingDisk: ISCSITarget?
+
+    init(targetStore: @autoclosure @escaping () -> TargetStore = TargetStore()) {
+        _targetStore = StateObject(wrappedValue: targetStore())
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -257,5 +261,8 @@ struct ContentView: View {
 }
 
 #Preview {
-    ContentView().environmentObject(ExtensionManager())
+    // Never the user's own list: opening it moves its passwords.
+    let path = FileManager.default.temporaryDirectory.appendingPathComponent("iSCSIKit-preview/targets.json")
+    ContentView(targetStore: TargetStore(path: path, defaults: UserDefaults(suiteName: "iSCSIKit-preview")!))
+        .environmentObject(ExtensionManager())
 }

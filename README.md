@@ -201,7 +201,9 @@ also resets each session.
 
 The app persists a target list and supervises the daemon for you:
 
-1. Add targets in the **Targets** panel (name + iSCSI URL).
+1. Add targets in the **Targets** panel (name, iSCSI URL and, if the target
+   asks for it, CHAP user and password). A target starts read only; turn on
+   **Allow writing** for it if no other computer uses that LUN.
 2. The app uses the bundled daemon by default. The **Daemon** panel also
    accepts a development binary.
 3. **Connect All** launches `iscsikitd serve` with the shared configuration.
@@ -211,12 +213,21 @@ The app persists a target list and supervises the daemon for you:
    (`SMAppService`): sessions survive quitting the app and reconnect at
    login. The agent runs `iscsikitd serve --config`, reading the same target
    list the app writes to
-   `~/Library/Application Support/iSCSIKit/targets.json` (mutual CHAP
-   credentials included), and logs to `/tmp/iscsikitd.log`. **Remove Agent**
+   `~/Library/Application Support/iSCSIKit/targets.json`, and logs to `/tmp/iscsikitd.log`. **Remove Agent**
    requests a clean shutdown. The app keeps the agent registered if a
    disk stays busy or the driver still has a client. Close the files and
    retry. Disconnect the manual daemon and remove the login agent before
    replacing or removing the driver in the app.
+
+The app keeps CHAP passwords in the login Keychain, where only the app and
+its daemon can read them. Passwords saved by versions before 0.3.0 are moved
+there the first time you open the app; entries you wrote by hand in
+`targets.json` stay as they are and keep working. Earlier versions of the
+daemon cannot read the Keychain: after a downgrade, add those targets again.
+
+`disks.json`, in the same folder, records which disk was first seen at each
+LUN address. If the LUN there is later replaced or resized, it is served read
+only until you choose **Accept This Disk** in the app.
 
 ## Project Layout
 
