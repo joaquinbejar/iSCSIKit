@@ -6,6 +6,13 @@ struct ISCSITarget: Identifiable, Codable, Equatable {
     var url: String  // iscsi://[user[%pass]@]host[:port]/target-iqn/lun
     var mutualUsername: String?
     var mutualPassword: String?
+
+    /// The URL without the CHAP user and password. A password may contain any
+    /// character, "/" included, and an IQN never contains "@".
+    var displayAddress: String {
+        guard let at = url.lastIndex(of: "@") else { return url }
+        return "iscsi://" + url[url.index(after: at)...]
+    }
 }
 
 /// Persists the configured targets as the daemon's config file
@@ -34,6 +41,7 @@ final class TargetStore: ObservableObject {
         }
         // No save() here: launching the app must not rewrite a daemon config
         // edited outside the UI. The file is written only on real changes.
+        Self.restrictAccess(to: Self.configPath)
     }
 
     func add(name: String, url: String, mutualUsername: String? = nil,
@@ -53,6 +61,16 @@ final class TargetStore: ObservableObject {
             UserDefaults.standard.set(data, forKey: "targets")
         }
         writeDaemonConfig()
+    }
+
+    /// The file holds CHAP passwords: only its owner may read it.
+    static func restrictAccess(to path: URL) {
+        guard FileManager.default.fileExists(atPath: path.path) else { return }
+        do {
+            try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: path.path)
+        } catch {
+            NSLog("iSCSIKit: could not restrict access to the daemon config: \(error)")
+        }
     }
 
     private func writeDaemonConfig() {
@@ -82,6 +100,7 @@ final class TargetStore: ObservableObject {
             let data = try JSONSerialization.data(withJSONObject: root,
                                                   options: [.prettyPrinted, .sortedKeys])
             try data.write(to: path, options: .atomic)
+            Self.restrictAccess(to: path)
         } catch {
             NSLog("iSCSIKit: failed to write daemon config: \(error)")
         }

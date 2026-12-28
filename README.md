@@ -61,7 +61,9 @@ it against the target with libiscsi's raw passthrough, and completes it back
 repeated APFS formats and verified concurrent reads and writes against an
 in-memory iSCSI target, including network faults and reconnects. It also
 passed formatting, integrity, daemon failure and load tests on one NAS LUN.
-See the [validation record](docs/VALIDATION-44.md) for scope and limits.
+See the [validation record](docs/VALIDATION-44.md) for scope and limits, and
+the [outage and sleep tests](docs/VALIDATION-0.2.2.md) for open problems.
+One of them affects erasing iSCSI disks on Macs with an AppleRAID volume.
 The [macOS 26 investigation](docs/WRITE-PATH-INVESTIGATION.md) covers the
 older controller path.
 
@@ -94,7 +96,7 @@ System Settings, then add your target and Connect All. Targets are
 read only by default (see Status). `docs/SIGNING.md` explains how to verify
 the signatures and entitlements of any build.
 
-Version 0.2.1 ships driver build 46. Its code is that of build 44; only the
+Version 0.2.2 ships driver build 47. Its code is that of build 44; only the
 version numbers changed. Before upgrading, choose **Disconnect** and remove
 the login agent if you installed it.
 

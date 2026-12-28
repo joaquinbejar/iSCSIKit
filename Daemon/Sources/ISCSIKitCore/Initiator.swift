@@ -121,7 +121,13 @@ public final class Initiator {
 
     /// Parses a full iSCSI URL with libiscsi's own parser.
     public func parseURL(_ url: String) throws -> TargetURL {
-        guard let parsed = iscsi_parse_full_url(context, url) else { throw lastError() }
+        guard let parsed = iscsi_parse_full_url(context, url) else {
+            // libiscsi quotes the URL in its message, password included, and
+            // this one ends up in the log.
+            let address = url.lastIndex(of: "@").map { "iscsi://" + url[url.index(after: $0)...] } ?? url
+            throw ISCSIError.libiscsi("invalid iSCSI URL \(address): "
+                + "expected iscsi://[<user>[%<password>]@]<host>[:<port>]/<target-iqn>/<lun>")
+        }
         defer { iscsi_destroy_url(parsed) }
         let value = parsed.pointee
         let portal = withUnsafeBytes(of: value.portal) { String(decoding: $0.prefix(while: { $0 != 0 }), as: UTF8.self) }
@@ -175,8 +181,10 @@ public final class Initiator {
     public func ping() throws -> Int {
         guard iscsi_out_queue_length(context) == 0 else { return 0 }
         try check(iscsi_nop_out_async(context, nil, nil, 0, nil))
-        return Int(iscsi_get_nops_in_flight(context))
+        return unansweredPings
     }
+
+    public var unansweredPings: Int { Int(iscsi_get_nops_in_flight(context)) }
 
     /// LOGICAL UNIT RESET: when it is confirmed, no command received before it,
     /// on any session, is left to run. Throws unless it is: a target that will

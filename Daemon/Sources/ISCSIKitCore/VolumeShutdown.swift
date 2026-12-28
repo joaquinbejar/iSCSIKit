@@ -4,6 +4,7 @@ import Foundation
 /// in the daemon. The time budget and rollback policy are testable here.
 public enum VolumeShutdown {
     public struct Media: Equatable {
+        public let target: UInt64
         public let disk: String
         public let name: String
         public let id: UInt64
@@ -11,8 +12,9 @@ public enum VolumeShutdown {
         public let readOnly: Bool
         public let openLeaf: Bool
 
-        public init(disk: String, name: String, id: UInt64, mountPoint: String? = nil,
+        public init(target: UInt64 = 0, disk: String, name: String, id: UInt64, mountPoint: String? = nil,
                     readOnly: Bool = false, openLeaf: Bool = false) {
+            self.target = target
             self.disk = disk
             self.name = name
             self.id = id
@@ -24,8 +26,10 @@ public enum VolumeShutdown {
 
     /// Returns nil only when removal can proceed. Keep time for the driver's
     /// removal wait (35 s), closing sessions and flushing the final trace.
+    /// `unreachable` says why one of these targets cannot be written to now.
     public static func prepare(
         snapshot: () throws -> [Media],
+        unreachable: (Set<UInt64>) -> String? = { _ in nil },
         unmount: (String, TimeInterval) -> String?,
         restore: (Media, TimeInterval) -> String?,
         now: () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
@@ -38,6 +42,11 @@ public enum VolumeShutdown {
             let mounted = initial.filter { $0.mountPoint != nil }
             if let busy = initial.first(where: { $0.openLeaf && $0.mountPoint == nil }) {
                 return "\(busy.name) is in use"
+            }
+            // An unmount cannot be taken back: macOS would complete it when
+            // the target returns, long after we refused to stop.
+            if !mounted.isEmpty, let reason = unreachable(Set(mounted.map(\.target))) {
+                return reason
             }
             for disk in Set(mounted.map(\.disk)).sorted() {
                 let volumes = mounted.filter { $0.disk == disk }
