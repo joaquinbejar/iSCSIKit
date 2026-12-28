@@ -61,7 +61,9 @@ it against the target with libiscsi's raw passthrough, and completes it back
 repeated APFS formats and verified concurrent reads and writes against an
 in-memory iSCSI target, including network faults and reconnects. It also
 passed formatting, integrity, daemon failure and load tests on one NAS LUN.
-See the [validation record](docs/VALIDATION-44.md) for scope and limits.
+See the [validation record](docs/VALIDATION-44.md) for scope and limits, and
+the [outage and sleep tests](docs/VALIDATION-0.2.2.md) for open problems.
+One of them affects erasing iSCSI disks on Macs with an AppleRAID volume.
 The [macOS 26 investigation](docs/WRITE-PATH-INVESTIGATION.md) covers the
 older controller path.
 
