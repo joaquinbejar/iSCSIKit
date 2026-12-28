@@ -96,7 +96,7 @@ System Settings, then add your target and Connect All. Targets are
 read only by default (see Status). `docs/SIGNING.md` explains how to verify
 the signatures and entitlements of any build.
 
-Version 0.2.1 ships driver build 46. Its code is that of build 44; only the
+Version 0.2.2 ships driver build 47. Its code is that of build 44; only the
 version numbers changed. Before upgrading, choose **Disconnect** and remove
 the login agent if you installed it.
 
