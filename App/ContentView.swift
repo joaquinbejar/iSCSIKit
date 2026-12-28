@@ -7,8 +7,12 @@ struct ContentView: View {
 
     @State private var newName = ""
     @State private var newURL = ""
+    @State private var newUser = ""
+    @State private var newPass = ""
     @State private var newMutualUser = ""
     @State private var newMutualPass = ""
+    @State private var enablingWrites: ISCSITarget?
+    @State private var confirmingDisk: ISCSITarget?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -47,34 +51,64 @@ struct ContentView: View {
                                     .font(.caption.monospaced())
                                     .foregroundStyle(.secondary)
                                     .textSelection(.enabled)
+                                if targetStore.isReplaced(target) {
+                                    HStack {
+                                        Label("Different disk or size than before: read only",
+                                              systemImage: "exclamationmark.triangle")
+                                            .foregroundStyle(.orange)
+                                        Button("Accept This Disk…") { confirmingDisk = target }
+                                            .disabled(!canEditTargets)
+                                    }
+                                    .font(.caption)
+                                }
                             }
                             Spacer()
+                            Toggle("Allow writing", isOn: Binding(
+                                get: { targetStore.allowsWrites(target) },
+                                set: { allowed in
+                                    if allowed { enablingWrites = target } else {
+                                        targetStore.setAllowsWrites(false, for: target)
+                                    }
+                                }))
+                                .disabled(!canEditTargets)
+                                .help("Applies the next time you connect. Needs macOS 27.3 or later.")
                             Button(role: .destructive) {
                                 targetStore.remove(target)
                             } label: {
                                 Image(systemName: "trash")
                             }
-                            .disabled(daemon.state != .stopped)
+                            .accessibilityLabel("Remove \(target.name)")
+                            .disabled(!canEditTargets)
                         }
                     }
                     Divider()
                     HStack {
                         TextField("Name", text: $newName)
                             .frame(width: 120)
-                        TextField("iscsi://user%pass@host:3260/iqn…/0", text: $newURL)
+                        TextField("iscsi://host:3260/iqn…/0", text: $newURL)
                             .font(.body.monospaced())
+                    }
+                    HStack {
+                        TextField("CHAP user (optional)", text: $newUser)
+                        SecureField("CHAP password", text: $newPass)
                     }
                     HStack {
                         TextField("Mutual CHAP user (optional)", text: $newMutualUser)
                         SecureField("Mutual CHAP password", text: $newMutualPass)
                         Button("Add") {
-                            targetStore.add(name: newName, url: newURL,
-                                            mutualUsername: newMutualUser,
-                                            mutualPassword: newMutualPass)
+                            guard targetStore.add(name: newName, url: newURL,
+                                                  username: newUser, password: newPass,
+                                                  mutualUsername: newMutualUser,
+                                                  mutualPassword: newMutualPass) else { return }
                             newName = ""; newURL = ""
+                            newUser = ""; newPass = ""
                             newMutualUser = ""; newMutualPass = ""
                         }
-                        .disabled(newName.isEmpty || !newURL.hasPrefix("iscsi://"))
+                        .disabled(!canAdd)
+                    }
+                    if let problem = targetStore.problem {
+                        Label(problem, systemImage: "xmark.circle.fill")
+                            .foregroundStyle(.red)
                     }
                 }
                 .padding(4)
@@ -123,7 +157,37 @@ struct ContentView: View {
             }
         }
         .padding(24)
-        .frame(minWidth: 560, minHeight: 480)
+        .frame(minWidth: 620, minHeight: 520)
+        .onChange(of: daemon.state) { targetStore.reloadKnownDisks() }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            targetStore.reloadKnownDisks()
+        }
+        .confirmationDialog("Allow writing to \(enablingWrites?.name ?? "")?",
+                            isPresented: isPresented($enablingWrites), presenting: enablingWrites) { target in
+            Button("Allow Writing") { targetStore.setAllowsWrites(true, for: target) }
+        } message: { _ in
+            Text("Use this only if no other computer uses this LUN: connecting can interrupt their commands, "
+                 + "and writing from two computers damages the data.")
+        }
+        .confirmationDialog("Accept the disk now at \(confirmingDisk?.name ?? "")?",
+                            isPresented: isPresented($confirmingDisk), presenting: confirmingDisk) { target in
+            Button("Accept This Disk") { targetStore.confirmReplacement(target) }
+        } message: { _ in
+            Text("The LUN at this address was replaced or resized since iSCSIKit first saw it. "
+                 + "Accept it only if you made that change. Then connect again to write to it.")
+        }
+    }
+
+    private func isPresented(_ target: Binding<ISCSITarget?>) -> Binding<Bool> {
+        Binding(get: { target.wrappedValue != nil }, set: { if !$0 { target.wrappedValue = nil } })
+    }
+
+    /// The daemon reads the list once, when it starts.
+    private var canEditTargets: Bool { daemon.state == .stopped && daemon.agentStatus != .enabled }
+
+    private var canAdd: Bool {
+        !newName.isEmpty && newURL.hasPrefix("iscsi://")
+            && newUser.isEmpty == newPass.isEmpty && newMutualUser.isEmpty == newMutualPass.isEmpty
     }
 
     @ViewBuilder

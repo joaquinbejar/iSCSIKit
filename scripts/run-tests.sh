@@ -18,7 +18,9 @@ agent() {
         -o "$out/agent" && "$out/agent"
 }
 target_store() {
-    swiftc -swift-version 6 App/TargetStore.swift Tests/TargetStore/TargetStoreTests.swift \
+    swiftc -swift-version 6 App/TargetStore.swift \
+        Daemon/Sources/ISCSIKitCore/TargetSecrets.swift Daemon/Sources/ISCSIKitCore/KnownDisks.swift \
+        Tests/TargetStore/TargetStoreTests.swift \
         -o "$out/target-store" && "$out/target-store"
 }
 daemon() { (cd Daemon && PKG_CONFIG_PATH=/opt/homebrew/lib/pkgconfig swift test); }

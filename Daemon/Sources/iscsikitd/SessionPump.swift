@@ -27,8 +27,10 @@ final class SessionPump: @unchecked Sendable {
         var worker: SessionWorker!  // only on `queue`
         var timer: DispatchSourceTimer?
         var identity: UInt64 = 0  // of the LUN found at the first login
+        var allowWrites: Bool     // set before any task is served
 
-        init(targetID: UInt64, url: Initiator.TargetURL) {
+        init(targetID: UInt64, url: Initiator.TargetURL, allowWrites: Bool) {
+            self.allowWrites = allowWrites
             self.targetID = targetID
             self.url = url
             queue = DispatchQueue(label: "com.taunais.iscsikit.session.\(targetID)")
@@ -46,7 +48,6 @@ final class SessionPump: @unchecked Sendable {
     // Set once in run(), before anything else is started.
     private var dext: DextClient!
     private var sessions: [UInt64: Session] = [:]
-    private var allowWrites = false
     private var traceTasks = false
 
     private var timers: [DispatchSourceTimer] = []
@@ -63,23 +64,19 @@ final class SessionPump: @unchecked Sendable {
 
     /// Serves every entry as targets 0..n-1 until a signal arrives.
     func run(entries: [DaemonConfig.TargetEntry], allowWrites: Bool = false,
-             traceTasks: Bool = false) throws -> Never {
+             traceTasks: Bool = false, knownDisks: URL? = nil) throws -> Never {
         // libiscsi writes to the socket without asking for no signal: a reset
         // connection would kill the daemon, and with it every other disk.
         signal(SIGPIPE, SIG_IGN)
         // No setting overrides this: the payload would reach the LUN as zeros.
-        let writable = allowWrites && ReadOnlyPolicy.writesSupported()
-        self.allowWrites = writable
+        let supported = ReadOnlyPolicy.writesSupported()
         self.traceTasks = traceTasks
         trace = TraceLog(full: traceTasks)
         guard entries.count <= Int(ISCSIKIT_MAX_TARGETS) else {
             throw ISCSIError.libiscsi("at most \(ISCSIKIT_MAX_TARGETS) targets")
         }
-        if allowWrites && !writable {
+        if !supported, entries.contains(where: { $0.allowWrites ?? allowWrites }) {
             say("WARNING: allowWrites is ignored: writing needs macOS 27.3 or later. Targets are read only")
-        }
-        if writable {
-            say("WARNING: allowWrites is on: medium-modifying commands will reach the target")
         }
 
         // The driver first: it accepts one daemon at a time, and logging in
@@ -87,17 +84,23 @@ final class SessionPump: @unchecked Sendable {
         dext = try DextClient(queue: dextQueue)
         let parser = try Initiator()
         for (index, entry) in entries.enumerated() {
-            var url = try parser.parseURL(entry.url)
-            if let user = entry.mutualUsername, let pass = entry.mutualPassword {
-                url = url.withMutualCHAP(CHAPCredentials(username: user, password: pass))
-            }
-            sessions[UInt64(index)] = Session(targetID: UInt64(index), url: url)
+            sessions[UInt64(index)] = Session(
+                targetID: UInt64(index), url: try entry.resolve(parser),
+                allowWrites: supported && (entry.allowWrites ?? allowWrites))
         }
         let identities = sessions.values.map(\.url.identity)
         guard Set(identities).count == identities.count else {
             throw ISCSIError.libiscsi("the same LUN is listed twice")
         }
-        for session in sessions.values.sorted(by: { $0.targetID < $1.targetID }) {
+        let ordered = sessions.values.sorted { $0.targetID < $1.targetID }
+        for session in ordered {
+            try session.queue.sync { try identify(session) }
+        }
+        if let knownDisks { try checkKnownDisks(ordered, at: knownDisks) }
+        for session in ordered {
+            if session.allowWrites {
+                say("WARNING: target \(session.targetID) is writable: medium-modifying commands will reach it")
+            }
             try session.queue.sync { try start(session) }
         }
         try claimTargets()
@@ -170,27 +173,47 @@ final class SessionPump: @unchecked Sendable {
         return false
     }
 
+    /// Finds out which disk this is with a login that changes nothing there:
+    /// the one made to write resets the LUN.
+    private func identify(_ session: Session) throws {
+        let probe = LibiscsiTransport(url: session.url, queue: session.queue, endEarlierCommands: false) { initiator in
+            let capacity = try initiator.readCapacity(lun: session.url.lun)
+            session.identity = try initiator.identity(of: session.url, capacity: capacity)
+            let device = try initiator.inquiry(lun: session.url.lun)
+            let gib = String(format: "%.1f", Double(capacity.bytes) / 1_073_741_824)
+            say("target \(session.targetID): \(device), \(session.url.description), \(gib) GiB")
+        }
+        defer { probe.close() }
+        try probe.login()
+    }
+
+    /// A LUN that is not the one we knew at that address is served read only.
+    private func checkKnownDisks(_ sessions: [Session], at path: URL) throws {
+        let before = try KnownDisks.load(from: path)
+        var known = before
+        for session in sessions {
+            let key = KnownDisks.key(target: session.url.target, lun: session.url.lun)
+            guard !known.recognize(session.identity, at: key) else { continue }
+            session.allowWrites = false
+            logError("target \(session.targetID): not the disk seen here before, or its size changed; "
+                     + "read only until you confirm it in the app")
+        }
+        if known != before { try known.save(to: path) }
+    }
+
     private func start(_ session: Session) throws {
         let targetID = session.targetID
-        let allowWrites = allowWrites
+        let allowWrites = session.allowWrites
         session.worker = SessionWorker(
             makeTransport: {
                 LibiscsiTransport(url: session.url, queue: session.queue,
                                   endEarlierCommands: allowWrites) { initiator in
                     let capacity = try initiator.readCapacity(lun: session.url.lun)
-                    let identity = try initiator.identity(of: session.url, capacity: capacity)
-                    guard session.identity == 0 else {
-                        // The kernel still believes in the first one.
-                        guard session.identity == identity else {
-                            throw ISCSIError.libiscsi("this is not the same LUN, or its size changed; "
-                                                      + "restart the daemon")
-                        }
-                        return
+                    // The kernel still believes in the first one.
+                    guard try initiator.identity(of: session.url, capacity: capacity) == session.identity else {
+                        throw ISCSIError.libiscsi("this is not the same LUN, or its size changed; "
+                                                  + "restart the daemon")
                     }
-                    session.identity = identity
-                    let device = try initiator.inquiry(lun: session.url.lun)
-                    let gib = String(format: "%.1f", Double(capacity.bytes) / 1_073_741_824)
-                    say("target \(targetID): \(device), \(session.url.description), \(gib) GiB")
                 }
             },
             runLater: { session.queue.async(execute: $0) },
@@ -256,7 +279,7 @@ final class SessionPump: @unchecked Sendable {
             return
         }
         // Default deny: nothing off the allowlist gets near the transport.
-        if !allowWrites, !ReadOnlyPolicy.isAllowed(cdb: cdb) {
+        if !session.allowWrites, !ReadOnlyPolicy.isAllowed(cdb: cdb) {
             trace.daemon("Rejected", seq: seq, task: taskID, "cdb=\"\(CDB.describe(cdb))\"")
             report(command, .answered(Initiator.RawResult(
                 status: 0x02, dataIn: Data(), sense: Data(ReadOnlyPolicy.writeProtectedSense()),

@@ -49,6 +49,8 @@ targets:
       - path: App
         excludes:
           - "LaunchAgents/*"
+      - path: Daemon/Sources/ISCSIKitCore/TargetSecrets.swift
+      - path: Daemon/Sources/ISCSIKitCore/KnownDisks.swift
       - path: App/AppIcon.icns
         buildPhase: resources
       - path: App/LaunchAgents/com.taunais.iscsikit.daemon.plist
@@ -80,6 +82,7 @@ targets:
         Release:
           CODE_SIGN_STYLE: Manual
           CODE_SIGN_IDENTITY: Developer ID Application
+          CODE_SIGN_ENTITLEMENTS: App/App-DeveloperID.entitlements
           PROVISIONING_PROFILE_SPECIFIER: iSCSIKit App Developer ID
           OTHER_CODE_SIGN_FLAGS: --timestamp
           CODE_SIGN_INJECT_BASE_ENTITLEMENTS: NO
