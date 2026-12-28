@@ -21,6 +21,20 @@ final class VolumeShutdownTests: XCTestCase {
         XCTAssertNil(error)
     }
 
+    func testSilentTargetIsNotAskedToUnmount() {
+        let mounted = Media(target: 3, disk: "disk4", name: "disk5s1", id: 51, mountPoint: "/Volumes/E")
+        let blank = Media(target: 2, disk: "disk6", name: "disk6", id: 60)
+        var asked: [Set<UInt64>] = []
+        let error = VolumeShutdown.prepare(snapshot: { [mounted, blank] },
+            unreachable: { asked.append($0); return "silent" },
+            unmount: { _, _ in XCTFail("unmount of a silent target"); return nil },
+            restore: { _, _ in XCTFail(); return nil })
+        XCTAssertEqual(error, "silent")
+        XCTAssertEqual(asked, [[3]])
+        XCTAssertNil(VolumeShutdown.prepare(snapshot: { [blank] }, unreachable: { _ in "silent" },
+            unmount: { _, _ in nil }, restore: { _, _ in nil }), "nothing mounted, nothing to lose")
+    }
+
     func testOpenRawDevicePreventsRemoval() {
         let disk = Media(disk: "disk4", name: "disk4", id: 40, openLeaf: true)
         let error = VolumeShutdown.prepare(snapshot: { [disk] },

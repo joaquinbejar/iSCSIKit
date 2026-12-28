@@ -24,7 +24,14 @@ private final class FakeTransport: SCSITransport {
         if sendFails { throw Failure() }
         pending.append((command.seq, completion))
     }
-    func keepAlive() throws { if pingFails { throw Failure() } }
+    var unansweredPings = 0
+    var outputQueued = false
+    func keepAlive() throws -> Bool {
+        if pingFails { throw Failure() }
+        if outputQueued { return false }
+        unansweredPings += 1
+        return true
+    }
     /// Like libiscsi: everything pending is called back from inside.
     func close() {
         closed = true
@@ -87,6 +94,33 @@ final class SessionWorkerTests: XCTestCase {
         XCTAssertEqual(reports, [1: ["failed"], 2: ["failed"]])
         XCTAssertEqual(transports.count, 2)
         XCTAssertEqual(transports[1].pending.map(\.seq), [3])
+    }
+
+    func testPeerAnswersOnlyAPingSentAfterTheQuestion() {
+        worker.askPeer()
+        transports[0].outputQueued = true
+        XCTAssertFalse(worker.peerAnswered())
+        XCTAssertFalse(worker.peerAnswered(), "nothing was sent, so nothing was answered")
+        transports[0].outputQueued = false
+        XCTAssertFalse(worker.peerAnswered(), "just sent")
+        XCTAssertFalse(worker.peerAnswered())
+        XCTAssertEqual(transports[0].unansweredPings, 1, "one ping is enough")
+        transports[0].unansweredPings = 0
+        XCTAssertTrue(worker.peerAnswered())
+    }
+
+    func testALostPeerAnswersWithItsNextLogin() {
+        worker.askPeer()
+        prepare = { $0.loginFails = true }
+        transports[0].pingFails = true
+        XCTAssertFalse(worker.peerAnswered())
+        XCTAssertFalse(worker.peerAnswered(), "a recovery is due")
+        runLater()
+        XCTAssertFalse(worker.peerAnswered(), "no session")
+        prepare = { _ in }
+        time = 60_000
+        worker.tick()
+        XCTAssertTrue(worker.peerAnswered())
     }
 
     func testCloseCallbacksAreIgnored() {

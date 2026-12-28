@@ -181,8 +181,10 @@ public final class Initiator {
     public func ping() throws -> Int {
         guard iscsi_out_queue_length(context) == 0 else { return 0 }
         try check(iscsi_nop_out_async(context, nil, nil, 0, nil))
-        return Int(iscsi_get_nops_in_flight(context))
+        return unansweredPings
     }
+
+    public var unansweredPings: Int { Int(iscsi_get_nops_in_flight(context)) }
 
     /// LOGICAL UNIT RESET: when it is confirmed, no command received before it,
     /// on any session, is left to run. Throws unless it is: a target that will

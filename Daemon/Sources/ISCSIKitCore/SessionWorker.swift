@@ -48,7 +48,10 @@ public protocol SCSITransport: AnyObject {
     func send(_ command: SCSICommand,
               completion: @escaping (Result<Initiator.RawResult, Error>) -> Void) throws
     /// Called once a second. Throws when the peer has stopped answering.
-    func keepAlive() throws
+    /// False: no ping was sent, because earlier output is still queued.
+    @discardableResult func keepAlive() throws -> Bool
+    /// Pings sent on this connection that the peer has not answered yet.
+    var unansweredPings: Int { get }
     /// Drops the connection; nothing sent on it is ever sent again.
     func close()
     /// The connection broke. May be called from inside `send` or a completion.
@@ -94,6 +97,7 @@ public final class SessionWorker: @unchecked Sendable {
     private var failedLogins = 0
     private var nextLogin: UInt64 = 0
     private var stopped = false
+    private var peerAsked = false
     public private(set) var recoveries = 0
 
     /// - Parameters:
@@ -113,6 +117,19 @@ public final class SessionWorker: @unchecked Sendable {
 
     public var inFlight: Int { onWire.count }
     public var isConnected: Bool { transport != nil }
+
+    /// Starts asking the peer for a sign of life. A lost cable is not noticed
+    /// otherwise until the pings of `tick` run out.
+    public func askPeer() { peerAsked = false }
+
+    /// True once the peer has answered a ping sent after `askPeer`, or a new
+    /// login. Call it until then: it sends the ping as soon as it can.
+    public func peerAnswered() -> Bool {
+        guard !stopped, !recoveryScheduled, let transport else { return false }
+        if peerAsked { return transport.unansweredPings == 0 }
+        do { peerAsked = try transport.keepAlive() } catch { reset("\(error)") }
+        return false
+    }
 
     /// First login; an error here is the caller's to handle.
     public func start() throws {
@@ -195,6 +212,7 @@ public final class SessionWorker: @unchecked Sendable {
             throw error
         }
         transport = fresh
+        peerAsked = true
     }
 
     private func send(_ command: SCSICommand) {

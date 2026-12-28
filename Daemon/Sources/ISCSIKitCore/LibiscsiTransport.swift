@@ -78,14 +78,17 @@ public final class LibiscsiTransport: SCSITransport {
         update()
     }
 
-    public func keepAlive() throws {
+    @discardableResult public func keepAlive() throws -> Bool {
         guard let initiator else { throw ISCSIError.libiscsi("not connected") }
         let unanswered = try initiator.ping()
         if unanswered > Self.maxUnansweredPings {
             throw ISCSIError.libiscsi("target stopped answering (\(unanswered) pings)")
         }
         update()
+        return unanswered > 0
     }
+
+    public var unansweredPings: Int { initiator?.unansweredPings ?? 0 }
 
     public func close() {
         reader?.cancel()

@@ -436,7 +436,7 @@ final class SessionPump: @unchecked Sendable {
         guard !stopping else { return }
         stopping = true
         say("shutting down")
-        if let reason = MountedDisk.prepare(targets: Set(sessions.keys)) {
+        if let reason = MountedDisk.prepare(targets: Set(sessions.keys), unreachable: silentTarget) {
             logError("not stopping: \(reason)")
             stopping = false
             return
@@ -459,6 +459,30 @@ final class SessionPump: @unchecked Sendable {
             code = kExitRestart
         }
         leave(code, closed: true)
+    }
+
+    /// Names a target that gives no sign of life within 10 s.
+    private func silentTarget(_ targets: Set<UInt64>) -> String? {
+        let end = DispatchTime.now() + 10
+        let asked = targets.sorted().compactMap { id in sessions[id].map { (id, $0, DispatchSemaphore(value: 0)) } }
+        for (_, session, answered) in asked {
+            session.queue.async {
+                session.worker.askPeer()
+                Self.awaitAnswer(session, until: end, answered)
+            }
+        }
+        for (id, _, answered) in asked where answered.wait(timeout: end) == .timedOut {
+            return "target \(id) does not answer and has mounted volumes. Retry when it is back"
+        }
+        return nil
+    }
+
+    private static func awaitAnswer(_ session: Session, until end: DispatchTime, _ answered: DispatchSemaphore) {
+        if session.worker.peerAnswered() {
+            answered.signal()
+        } else if DispatchTime.now() < end {
+            session.queue.asyncAfter(deadline: .now() + 0.05) { awaitAnswer(session, until: end, answered) }
+        }
     }
 
     /// The dext cut us off or went away. Its tasks are already failed there;

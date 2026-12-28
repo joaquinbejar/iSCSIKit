@@ -69,7 +69,7 @@ enum MountedDisk {
                 guard let disk else { throw ISCSIError.libiscsi("missing physical disk") }
                 let openLeaf = property(entry, "Leaf") as? Bool == true &&
                                property(entry, "Open") as? Bool == true
-                result.append(.init(disk: disk, name: name, id: registryID,
+                result.append(.init(target: id, disk: disk, name: name, id: registryID,
                                     mountPoint: mounted[name]?.point,
                                     readOnly: mounted[name]?.readOnly ?? false, openLeaf: openLeaf))
             }
@@ -83,8 +83,9 @@ enum MountedDisk {
         return result
     }
 
-    static func prepare(targets: Set<UInt64>) -> String? {
+    static func prepare(targets: Set<UInt64>, unreachable: (Set<UInt64>) -> String?) -> String? {
         VolumeShutdown.prepare(snapshot: { try snapshot(targets: targets) },
+                               unreachable: unreachable,
                                unmount: { diskutil(["unmountDisk", $0], timeout: $1) },
                                restore: { volume, timeout in
             var args = ["mount"]
