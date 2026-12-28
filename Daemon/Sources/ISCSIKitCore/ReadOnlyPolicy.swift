@@ -58,6 +58,20 @@ public enum ReadOnlyPolicy {
         return allowedOpcodes.contains(opcode)
     }
 
+    /// The driver only gets correct write data through software I/O, which
+    /// needs this version. Before it, writes were observed to arrive as zeros.
+    public static let firstWritableSystem = OperatingSystemVersion(
+        majorVersion: 27, minorVersion: 3, patchVersion: 0)
+
+    /// Whether writes may be enabled at all on a macOS version.
+    public static func writesSupported(
+        on version: OperatingSystemVersion = ProcessInfo.processInfo.operatingSystemVersion
+    ) -> Bool {
+        let first = firstWritableSystem
+        return (version.majorVersion, version.minorVersion, version.patchVersion)
+            >= (first.majorVersion, first.minorVersion, first.patchVersion)
+    }
+
     /// Convenience for a CDB carried as a Data slice.
     public static func isAllowed(cdb: Data) -> Bool {
         isAllowed(cdb: [UInt8](cdb))

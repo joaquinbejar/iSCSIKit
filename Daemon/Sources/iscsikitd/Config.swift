@@ -18,7 +18,7 @@ struct DaemonConfig: Codable {
     /// Lets medium-modifying commands through to the target. Absent or false
     /// means the read-only policy stays on, which is the only safe default
     /// while the write path is being validated: a write that reached the LUN
-    /// with a zeroed payload would corrupt it.
+    /// with a zeroed payload would corrupt it. Ignored before macOS 27.3.
     var allowWrites: Bool?
 
     /// Logs every command with its decoded LBA and the status the target

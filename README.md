@@ -80,8 +80,10 @@ older controller path.
 > **Warning**. Use only disposable, exclusive LUNs. Enabling writes applies
 > to every configured target. Each writable login requires a confirmed
 > LOGICAL UNIT RESET, which can abort commands from other initiators.
-> Do not enable writes on macOS versions before 27.3: they use the older
-> controller path, where write data was observed to arrive as zeros.
+> Writes need macOS 27.3 or later. On earlier versions the daemon stays read
+> only even if they are enabled, because write data was observed to arrive
+> as zeros. Version 0.2.0 does not have this check: do not enable writes
+> there on an earlier macOS.
 
 ## Install a prebuilt app
 
