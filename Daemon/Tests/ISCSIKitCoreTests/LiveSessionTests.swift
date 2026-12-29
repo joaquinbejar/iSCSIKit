@@ -255,8 +255,10 @@ final class LiveSessionTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(r.dataIn, Data(repeating: byte, count: 32 * 512), line: line)
     }
 
-    private func assertFailed(_ seq: UInt64, line: UInt = #line) {
-        guard case .transportFailure? = outcome(seq) else { return XCTFail("not failed once", line: line) }
+    private func assertWritten(_ seq: UInt64, line: UInt = #line) {
+        guard case .answered(let r)? = outcome(seq) else { return XCTFail("no answer", line: line) }
+        XCTAssertEqual(r.status, 0, line: line)
+        XCTAssertEqual(r.residual, 0, line: line)
     }
 
     func testInterleavedMultiBurstTransfers() {
@@ -284,20 +286,20 @@ final class LiveSessionTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(events("login").count, 1)
     }
 
-    func testShortBlockReadFailsOnce() {
-        assertFailed(submit(lba: 1005, blocks: 2048))
-        assertData(submit(lba: 1005), 0)
+    func testShortBlockReadIsRepeated() {
+        guard case .answered(let r)? = outcome(submit(lba: 1005, blocks: 2048)) else { return XCTFail("no answer") }
+        XCTAssertEqual(r.dataIn, Data(count: 2048 * 512))
         XCTAssertEqual(events("read"), ["1005", "1005"])
     }
 
-    func testShortBlockWriteFailsWithoutReplay() {
-        assertFailed(submit(lba: 1005, write: 7, blocks: 2048))
+    func testShortBlockWriteIsRepeatedWhole() {
+        assertWritten(submit(lba: 1005, write: 7, blocks: 2048))
         guard case .answered(let r)? = outcome(submit(lba: 1005, blocks: 2048)) else {
             return XCTFail("no read after short write")
         }
         XCTAssertEqual(r.status, 0)
-        XCTAssertEqual(r.dataIn, Data(repeating: 7, count: 2047 * 512) + Data(count: 512))
-        XCTAssertEqual(events("write"), ["1005"])
+        XCTAssertEqual(r.dataIn, Data(repeating: 7, count: 2048 * 512))
+        XCTAssertEqual(events("write"), ["1005", "1005"])
     }
 
     func testParallelWritesAndReads() {
@@ -312,18 +314,20 @@ final class LiveSessionTests: XCTestCase, @unchecked Sendable {
     }
 
     func testDroppedConnection() {
-        let lost = submit(lba: 1000, write: 7)
-        assertFailed(lost)
-        assertData(submit(lba: 1000), 0)  // the write was not sent again
-        XCTAssertEqual(events("write"), ["1000"])
+        assertWritten(submit(lba: 1000, write: 7))
+        assertData(submit(lba: 1000), 7)
+        XCTAssertEqual(events("write"), ["1000", "1000"])
         XCTAssertEqual(events("login").count, 2)
         XCTAssertEqual(Set(events("login")).count, 1, "the ISID must not change")
     }
 
-    func testExecutedButUnansweredWriteIsNotRepeated() {
-        assertFailed(submit(lba: 1003, write: 9))
-        assertData(submit(lba: 1003), 9)
-        XCTAssertEqual(events("write"), ["1003"])
+    /// The target ran it and the answer was lost. The write that follows waits
+    /// behind its repetition, and is the last word.
+    func testExecutedButUnansweredWriteIsRepeatedBeforeNewerOnes() {
+        let first = submit(lba: 1003, write: 9), second = submit(lba: 1003, write: 5)
+        assertWritten(first)
+        assertWritten(second)
+        assertData(submit(lba: 1003), 5)
     }
 
     private func overwriteASlowWrite() -> UInt64 {
@@ -446,8 +450,8 @@ final class LiveSessionTests: XCTestCase, @unchecked Sendable {
     }
 
     func testSilentPeerIsNoticedByPings() {
-        assertFailed(submit(lba: 1002, timeout: 60_000))
-        assertData(submit(lba: 1002), 0)
+        assertData(submit(lba: 1002, timeout: 60_000), 0)
+        XCTAssertEqual(events("login").count, 2)
     }
 
     func testRepeatedResetsUnderLoad() {

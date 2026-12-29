@@ -99,7 +99,7 @@ System Settings. Choose **Add Target**, enter the address of your NAS, pick a
 target and choose Connect. Targets are read only by default (see Status). `docs/SIGNING.md` explains how to verify
 the signatures and entitlements of any build.
 
-Version 0.7.0 ships driver build 48, the same as 0.3.0. Its code is that of
+Version 0.8.0 ships driver build 48, the same as 0.3.0. Its code is that of
 build 44. Before upgrading, choose **Disconnect All** and turn off
 **Connect at login** (up to 0.4.0, remove the login agent).
 

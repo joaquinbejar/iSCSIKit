@@ -2,9 +2,9 @@ import Foundation
 import XCTest
 @testable import ISCSIKitCore
 
-private func command(_ seq: UInt64, deadline: UInt64 = 60_000,
+private func command(_ seq: UInt64, deadline: UInt64 = 60_000, _ opcode: UInt8 = 0x8A,
                      direction: Initiator.TransferDirection = .write) -> SCSICommand {
-    SCSICommand(seq: seq, taskID: seq % 4, targetID: 0, clientEpoch: 1, cdb: Data([0x8A]),
+    SCSICommand(seq: seq, taskID: seq % 4, targetID: 0, clientEpoch: 1, cdb: Data([opcode]),
                 direction: direction, transferLength: 0, payload: Data(), deadline: deadline)
 }
 
@@ -83,17 +83,67 @@ final class SessionWorkerTests: XCTestCase {
         XCTAssertEqual(reports, [1: ["answered"]])
     }
 
-    func testLostCommandsFailOnceAfterTheNewLoginAndAreNotResent() {
-        worker.submit(command(1))
-        worker.submit(command(2))
+    func testLostCommandsGoOutAgainBeforeNewerOnes() {
+        for n: UInt64 in 1...3 { worker.submit(command(n)) }
+        transports[0].pending.reverse()
         transports[0].cancelAll()
-        worker.submit(command(3))
+        worker.submit(command(4))
         XCTAssertEqual(reports, [:])
         XCTAssertFalse(transports[0].closed, "replaced from inside a callback")
         runLater()
-        XCTAssertEqual(reports, [1: ["failed"], 2: ["failed"]])
         XCTAssertEqual(transports.count, 2)
-        XCTAssertEqual(transports[1].pending.map(\.seq), [3])
+        XCTAssertEqual(transports[1].pending.map(\.seq), [1, 2, 3, 4])
+        for _ in 1...4 { transports[1].answer() }
+        XCTAssertEqual(reports, [1: ["answered"], 2: ["answered"], 3: ["answered"], 4: ["answered"]])
+    }
+
+    /// A command that breaks every session must not do it for ever.
+    func testLostTwiceFails() {
+        worker.submit(command(1))
+        transports[0].cancelAll()
+        runLater()
+        worker.submit(command(2))
+        transports[1].cancelAll()
+        runLater()
+        XCTAssertEqual(reports, [1: ["failed"]])
+        XCTAssertEqual(transports[2].pending.map(\.seq), [2])
+    }
+
+    /// PERSISTENT RESERVE OUT, MODE SELECT, COMPARE AND WRITE.
+    func testWhatCannotBeRepeatedFails() {
+        let opcodes: [UInt8] = [0x5F, 0x15, 0x89]
+        for (n, opcode) in opcodes.enumerated() { worker.submit(command(UInt64(n), opcode)) }
+        transports[0].cancelAll()
+        runLater()
+        XCTAssertEqual(reports.values.filter { $0 == ["failed"] }.count, opcodes.count)
+        XCTAssertTrue(transports[1].pending.isEmpty)
+    }
+
+    func testAFlushIsRepeatedOnlyIfTheTargetCannotHaveRestarted() {
+        func outage(seconds: UInt64) {
+            transports.last?.unansweredPings = 0
+            worker.tick()
+            prepare = { $0.loginFails = true }
+            transports.last?.onFailure?("cable")
+            runLater()
+            for second in 1...seconds + 5 where !worker.isConnected {
+                if second == seconds { prepare = { _ in } }
+                time += 1000
+                worker.tick()
+            }
+        }
+        worker.submit(command(1, deadline: 90_000, 0x35))
+        outage(seconds: 18)
+        XCTAssertEqual(transports.last?.pending.map(\.seq), [1])
+        transports.last?.cancelAll()
+        runLater()
+        XCTAssertEqual(reports, [1: ["failed"]])
+
+        worker.submit(command(2, deadline: 190_000, 0x35))
+        worker.submit(command(3, deadline: 190_000))
+        outage(seconds: 26)
+        XCTAssertEqual(reports[2], ["failed"])
+        XCTAssertEqual(transports.last?.pending.map(\.seq), [3])
     }
 
     func testPeerAnswersOnlyAPingSentAfterTheQuestion() {
@@ -128,7 +178,8 @@ final class SessionWorkerTests: XCTestCase {
         worker.reset("wake")
         worker.reset("wake again")
         runLater()
-        XCTAssertEqual(reports, [1: ["failed"]])
+        XCTAssertEqual(reports, [:])
+        XCTAssertEqual(transports[1].pending.map(\.seq), [1])
         XCTAssertEqual(worker.recoveries, 1)
     }
 
@@ -150,7 +201,8 @@ final class SessionWorkerTests: XCTestCase {
         time = 1000
         worker.tick()
         runLater()
-        XCTAssertEqual(reports, [1: ["unknown"], 2: ["failed"]])
+        XCTAssertEqual(reports, [1: ["unknown"]])
+        XCTAssertEqual(transports[1].pending.map(\.seq), [2])
     }
 
     func testOutageHoldsCommandsUntilTheirDeadline() {
@@ -274,7 +326,7 @@ final class SessionWorkerTests: XCTestCase {
             time = UInt64(t)
             worker.tick()
         }
-        XCTAssertTrue((8...16).contains(transports.count), "\(transports.count) logins in two minutes")
+        XCTAssertTrue((20...30).contains(transports.count), "\(transports.count) logins in two minutes")
     }
 
     func testRefusedSendAndDeadPeer() {
@@ -286,8 +338,9 @@ final class SessionWorkerTests: XCTestCase {
         worker.submit(command(2))
         worker.tick()
         runLater()
-        XCTAssertEqual(reports[2], ["failed"])
+        XCTAssertNil(reports[2])
         XCTAssertEqual(transports.count, 3)
+        XCTAssertEqual(transports[2].pending.map(\.seq), [2])
     }
 
     func testStopReportsEverything() {
@@ -301,14 +354,14 @@ final class SessionWorkerTests: XCTestCase {
         XCTAssertEqual(transports.count, 1)
     }
 
-    /// Random sequences: every command reported exactly once, sent at most once.
+    /// Random sequences: every command reported exactly once, sent on two sessions at most.
     func testRandomSequences() throws {
         var random = SystemRandomNumberGenerator()
         for _ in 0..<300 {
             time = 0; later = []; transports = []; reports = [:]; prepare = { _ in }
             try setUpWithError()
             var seq: UInt64 = 0
-            var sent: [UInt64: Int] = [:]
+            var sent: [UInt64: Set<Int>] = [:]
             for _ in 0..<80 {
                 switch Int.random(in: 0..<10, using: &random) {
                 case 0...3:
@@ -326,11 +379,10 @@ final class SessionWorkerTests: XCTestCase {
                 }
                 if Bool.random(using: &random) { runLater() }
                 for t in transports.last.map({ [$0] }) ?? [] {
-                    for entry in t.pending { sent[entry.seq] = transports.count }
+                    for entry in t.pending { sent[entry.seq, default: []].insert(transports.count) }
                 }
-                for (s, session) in sent where session != transports.count {
-                    XCTAssertFalse(transports.last!.pending.contains { $0.seq == s }, "resent \(s)")
-                }
+                XCTAssertTrue(sent.values.allSatisfy { $0.count <= 2 })
+                XCTAssertEqual(transports.last?.pending.contains { reports[$0.seq] != nil }, false, "reported and still sent")
             }
             worker.stop()
             XCTAssertEqual(reports.count, Int(seq))
