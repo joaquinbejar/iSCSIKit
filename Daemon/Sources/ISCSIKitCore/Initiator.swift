@@ -46,7 +46,9 @@ public final class Initiator {
 
     let context: OpaquePointer
     /// Seconds that connecting or one blocking command may take; 0: no limit.
-    private var timeout: Int32 = 0
+    /// libiscsi's own timeouts are never used: the command it sends on its own
+    /// when a login ends can expire, and free, the login it is still processing.
+    var timeout: Int32 = 0
     private var waiters: [Waiter] = []
 
     public init(initiatorName: String = Initiator.defaultInitiatorName) throws {
@@ -54,6 +56,8 @@ public final class Initiator {
             throw ISCSIError.contextCreationFailed
         }
         self.context = ctx
+        // Its own reconnection sends pending writes again.
+        iscsi_set_noautoreconnect(ctx, 1)
     }
 
     deinit {
@@ -125,11 +129,6 @@ public final class Initiator {
             let result = iscsi_service(context, ready > 0 ? Int32(socket.revents) : 0)
             guard done() || (result == 0 && fileDescriptor >= 0) else { throw lastError() }
         }
-    }
-
-    func setTimeout(_ seconds: Int32) throws {
-        try check(iscsi_set_timeout(context, seconds))
-        timeout = seconds
     }
 
     // MARK: - Discovery
@@ -236,17 +235,10 @@ public final class Initiator {
 
     /// Prepares a session for `SessionWorker`: a fixed ISID, so that logging in
     /// again makes the target drop the previous session and everything it still
-    /// had queued, and no reconnect behind our back (libiscsi's own one sends
-    /// pending writes again). Call before `connect`.
+    /// had queued. Call before `connect`.
     public func prepareManagedSession(isid: UInt32, loginTimeout: Int32) throws {
         try check(iscsi_set_isid_random(context, isid & 0xFF_FFFF, 0))
-        iscsi_set_noautoreconnect(context, 1)
-        try setTimeout(loginTimeout)
-    }
-
-    /// Commands get no libiscsi timeout: the worker owns their deadlines.
-    public func disableTimeout() throws {
-        try setTimeout(0)
+        timeout = loginTimeout
     }
 
     /// Pings the target. Returns how many pings are still unanswered. While

@@ -85,8 +85,17 @@ enum MountedDisk {
         return result
     }
 
+    /// Any device that comes or goes meanwhile spoils an enumeration.
+    private static func settledSnapshot(targets: Set<UInt64>) throws -> [VolumeShutdown.Media] {
+        for _ in 0..<20 {
+            if let result = try? snapshot(targets: targets) { return result }
+            usleep(150_000)
+        }
+        return try snapshot(targets: targets)
+    }
+
     static func prepare(targets: Set<UInt64>, unreachable: (Set<UInt64>) -> String?) -> String? {
-        VolumeShutdown.prepare(snapshot: { try snapshot(targets: targets) },
+        VolumeShutdown.prepare(snapshot: { try settledSnapshot(targets: targets) },
                                unreachable: unreachable,
                                unmount: { diskutil(["unmountDisk", $0], timeout: $1) },
                                restore: { volume, timeout in

@@ -7,7 +7,7 @@ extension Probe {
         var reply = Reply()
         do {
             let initiator = try Initiator()
-            try initiator.setLoginTimeout(LibiscsiTransport.loginTimeout)
+            initiator.timeout = LibiscsiTransport.loginTimeout
             let chap = request.username.map {
                 CHAPCredentials(username: $0, password: request.secrets.password ?? "")
             }
@@ -36,11 +36,6 @@ extension Probe {
 }
 
 extension Initiator {
-    func setLoginTimeout(_ seconds: Int32) throws {
-        try setTimeout(seconds)
-        iscsi_set_noautoreconnect(context, 1)
-    }
-
     /// Logs in without touching any LUN.
     func logIn(portal: String, target: String, chap: CHAPCredentials?, targetChap: CHAPCredentials?) throws {
         try check(iscsi_set_session_type(context, ISCSI_SESSION_NORMAL))

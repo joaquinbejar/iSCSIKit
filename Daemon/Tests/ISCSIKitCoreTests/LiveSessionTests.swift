@@ -459,4 +459,23 @@ final class LiveSessionTests: XCTestCase, @unchecked Sendable {
         for s in all { XCTAssertNotNil(outcome(s), "seq \(s) not reported exactly once") }
         XCTAssertEqual(Set(events("login")).count, 1)
     }
+
+    /// Whoever comes back just as a login runs out of time finds the login's
+    /// answer and its deadline together.
+    func testATargetThatFreezesUnderLoad() {
+        for seconds in [2, 4.8, 7] { freeze(for: seconds) }
+        guard case .answered? = outcome(submit(lba: 0, write: 4)) else { return XCTFail("no answer") }
+        assertData(submit(lba: 0), 4)
+    }
+
+    private func freeze(for seconds: Double) {
+        func write() -> [UInt64] { (0..<200).map { submit(lba: UInt64($0 % 30) * 32, write: 1, timeout: 60_000) } }
+        let before = write()
+        target.suspend()
+        let during = write()
+        queue.async { self.worker.reset("test") }
+        Thread.sleep(forTimeInterval: seconds)
+        target.resume()
+        for s in before + during { XCTAssertNotNil(outcome(s, 40), "seq \(s) not reported exactly once") }
+    }
 }
