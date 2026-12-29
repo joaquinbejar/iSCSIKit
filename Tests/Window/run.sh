@@ -6,7 +6,6 @@ cd "$(dirname "$0")/../.."
 out=$1
 bundle="$out/window.app/Contents"
 mkdir -p "$bundle/MacOS" "$bundle/Resources"
-export PKG_CONFIG_PATH=/opt/homebrew/lib/pkgconfig
 sources=()
 for file in App/*.swift; do [[ $file == */iSCSIKitApp.swift ]] || sources+=("$file"); done
 swiftc -swift-version 6 -module-name window -target arm64-apple-macos15.0 "${sources[@]}" \

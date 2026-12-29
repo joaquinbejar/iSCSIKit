@@ -30,7 +30,7 @@ translations() {
         -c -o "$out/app.o" && python3 Tests/Translations/check_translations.py "$out/texts"
 }
 window() { mkdir "$out/window" && bash Tests/Window/run.sh "$out/window"; }
-daemon() { (cd Daemon && PKG_CONFIG_PATH=/opt/homebrew/lib/pkgconfig swift test); }
+daemon() { (cd Daemon && swift test --sanitize=address --scratch-path .build/asan); }
 
 suites=(task_table check_trace fake_target agent target_store translations window daemon)
 pids=()
@@ -40,8 +40,12 @@ for s in "${suites[@]}"; do
 done
 rc=0
 for i in "${!suites[@]}"; do
-    if wait "${pids[$i]}"; then
+    wait "${pids[$i]}"
+    status=$?
+    if ((status == 0)); then
         echo "ok    ${suites[$i]}"
+    elif ((status == 77)); then  # it cannot run here
+        echo "skip  ${suites[$i]}: $(tail -1 "$out/${suites[$i]}.log")"
     else
         echo "FAIL  ${suites[$i]}"
         grep -E 'error:|FAIL' "$out/${suites[$i]}.log" | head -20

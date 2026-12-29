@@ -29,6 +29,7 @@ final class SessionPump: @unchecked Sendable {
         var identity: UInt64 = 0  // of the LUN found at the first login
         var allowWrites: Bool     // set before any task is served
         var online = false        // under the pump's lock
+        var activity = Control.Activity(since: Date(), time: 0)  // under the pump's lock
 
         init(targetID: UInt64, url: Initiator.TargetURL, allowWrites: Bool) {
             self.allowWrites = allowWrites
@@ -106,6 +107,7 @@ final class SessionPump: @unchecked Sendable {
     }
 
     static func milliseconds() -> UInt64 { TraceLog.now() / 1_000_000 }
+    static func microseconds() -> UInt64 { TraceLog.now() / 1_000 }
 
     enum Source {
         /// A list the app edits, read again at each connection. The daemon keeps
@@ -246,14 +248,44 @@ final class SessionPump: @unchecked Sendable {
             },
             onChange: { [weak self, weak session] online in
                 guard let self, let session else { return }
-                self.lock.withLock { session.online = online }
+                self.lock.withLock {
+                    session.online = online
+                    if !online { session.activity.reconnections += 1 }
+                }
             },
-            report: { [weak self] in self?.report($0, $1) })
+            report: { [weak self, weak session] command, outcome in
+                guard let self else { return }
+                if let session { self.count(command, outcome, in: session) }
+                self.report(command, outcome)
+            })
         let timer = DispatchSource.makeTimerSource(queue: session.queue)
         timer.schedule(deadline: .now() + 1, repeating: 1)
         timer.setEventHandler { [weak session] in session?.worker.tick() }
         timer.resume()
         session.timer = timer
+    }
+
+    private func count(_ command: SCSICommand, _ outcome: CommandOutcome, in session: Session) {
+        let waited = Self.microseconds() - command.arrived
+        lock.withLock {
+            guard case .answered(let result) = outcome else { return session.activity.failures += 1 }
+            switch command.direction {
+            case .read:
+                session.activity.read.commands += 1
+                session.activity.read.bytes += UInt64(result.dataIn.count)
+                session.activity.read.waited += waited
+            case .write:
+                session.activity.write.commands += 1
+                session.activity.write.bytes += Self.written(command, result)
+                session.activity.write.waited += waited
+            case .none: break
+            }
+        }
+    }
+
+    /// Only what the target accepted: nothing unless GOOD.
+    private static func written(_ command: SCSICommand, _ result: Initiator.RawResult) -> UInt64 {
+        result.status == 0 ? UInt64(max(0, Int(command.transferLength) - result.residual)) : 0
     }
 
     // MARK: - The target list
@@ -354,6 +386,8 @@ final class SessionPump: @unchecked Sendable {
                 let mine = media.filter { $0.target == slot }
                 target.disk = mine.first?.disk
                 target.volumes = mine.compactMap(\.mountPoint)
+                target.activity = session.activity
+                target.activity?.time = Self.microseconds()
                 return target
             }
             return Control.Reply(targets: targets, error: error ?? stopProblem)
@@ -644,7 +678,7 @@ final class SessionPump: @unchecked Sendable {
             seq: seq, taskID: taskID, targetID: descriptor.targetID,
             clientEpoch: descriptor.clientEpoch, cdb: cdb, direction: direction,
             transferLength: descriptor.transferLength, payload: received ?? Data(),
-            deadline: descriptor.deadlineNs / 1_000_000)
+            deadline: descriptor.deadlineNs / 1_000_000, arrived: Self.microseconds())
         if traceTasks {
             trace.daemon("Command", seq: seq, task: taskID, "cdb=\"\(CDB.describe(cdb))\"")
         }
@@ -709,10 +743,8 @@ final class SessionPump: @unchecked Sendable {
                          + (result.sense.isEmpty ? "" : " sense=\(result.sense.map { String(format: "%02x", $0) }.joined())"))
             response.status = result.status
             dataIn = result.dataIn
-            // A write moved only what the target accepted: nothing unless GOOD.
             response.bytesTransferred = command.direction == .write
-                ? (result.status == 0 ? UInt64(max(0, Int(command.transferLength) - result.residual)) : 0)
-                : UInt64(dataIn.count)
+                ? Self.written(command, result) : UInt64(dataIn.count)
             withUnsafeMutableBytes(of: &response.sense) { buffer in
                 response.senseLength = UInt8(result.sense.copyBytes(to: buffer))
             }

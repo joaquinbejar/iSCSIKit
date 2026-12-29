@@ -63,6 +63,8 @@ import SwiftUI
 @MainActor func fields(_ w: NSWindow) -> [NSTextField] { tree(w.contentView!).compactMap { $0.1 as? NSTextField }.filter(\.isEditable) }
 MainActor.assumeIsolated {
     setvbuf(stdout, nil, _IONBF, 0)
+    // Without the window server, as in some sandboxes, NSApplication aborts.
+    guard CGSessionCopyCurrentDictionary() != nil else { print("no access to the window server"); exit(77) }
     let app = NSApplication.shared; app.setActivationPolicy(.prohibited)
     askForAccessibility()
     let lang = CommandLine.arguments[2], helper = CommandLine.arguments[3], port = CommandLine.arguments[4]
@@ -74,13 +76,26 @@ MainActor.assumeIsolated {
     _ = store.add(name: "Media", url: "iscsi://nas.example/iqn.2026-01.com.example:media/1"); store.setAllowsWrites(true, for: store.targets[1])
     for n in ["Photos","Archive","Scratch"] { _ = store.add(name: n, url: "iscsi://nas.example/iqn.2026-01.com.example:\(n.lowercased())/0") }
     func t(_ k: String, _ s: Control.State, _ p: String? = nil, _ w: Bool = false, _ v: [String] = []) -> Control.Target { var x = Control.Target(key: "iqn.2026-01.com.example:" + k, state: s, problem: p); x.writable = w; x.volumes = v; x.disk = "disk4"; return x }
-    let reply = Control.Reply(targets: [t("storage.backup-volume-with-a-long-name/0", .connected, "A file or program is using the disk. Close it and try again.", true, ["/Volumes/Backup"]), t("media/1", .disconnected), t("photos/0", .failed, "The target does not accept the connection. Check that it is on, its address and port, and the user and password."), t("archive/0", .reconnecting), t("scratch/0", .connected)])
+    var reply = Control.Reply(targets: [t("storage.backup-volume-with-a-long-name/0", .connected, "A file or program is using the disk. Close it and try again.", true, ["/Volumes/Backup"]), t("media/1", .disconnected), t("photos/0", .failed, "The target does not accept the connection. Check that it is on, its address and port, and the user and password."), t("archive/0", .reconnecting), t("scratch/0", .connected)])
     var k = KnownDisks(); _ = k.recognize(1, at: "iqn.2026-01.com.example:media/1"); _ = k.recognize(2, at: "iqn.2026-01.com.example:media/1")
     try! k.save(to: KnownDisks.path(besides: path)); store.reloadKnownDisks()
-    let daemon = DaemonController(config: path, daemonPath: helper, preview: reply)
+    let busy = "iqn.2026-01.com.example:storage.backup-volume-with-a-long-name/0", now = Date()
+    var activity = Control.Activity(since: now.addingTimeInterval(-7200), time: 0), samples: [DaemonController.Sample] = []
+    for i in 0..<240 {
+        let before = activity; activity.time += 1_000_000
+        activity.read.bytes += i > 60 && i < 150 ? UInt64(80_000_000 + i % 7 * 3_000_000) : 0; activity.write.bytes += i > 120 ? UInt64(30_000_000 + i % 5 * 4_000_000) : 0
+        activity.read.commands += 90; activity.read.waited += 400_000
+        samples.append(.init(time: activity.time, date: now.addingTimeInterval(Double(i - 239)), speed: Control.Speed(from: before, to: activity)!))
+    }
+    activity.reconnections = 2
+    reply.targets[0].activity = activity
+    let daemon = DaemonController(config: path, daemonPath: helper, preview: reply, history: [busy: samples])
     let ext = ExtensionManager(); pump(0.5); ext.status = .activated
     for (n, look) in [("light", NSAppearance.Name.aqua), ("dark", .darkAqua)] {
         shot(window(ContentView(store: store, daemon: daemon).environmentObject(ext), look, NSSize(width: 680, height: 720)), "\(lang)-main-\(n)")
+        let w = window(ActivityView(key: busy, store: store, daemon: daemon), look, NSSize(width: 520, height: 480))
+        if !shows(w, "46 MB/s") { print("FAIL no speed: \(windowText())"); Result.failures += 1 }
+        shot(w, "\(lang)-activity-\(n)")
     }
     let empty = TargetStore(path: dir.appendingPathComponent("e/targets.json"), defaults: UserDefaults(suiteName: suite + "e")!, secrets: secrets)
     let ext2 = ExtensionManager(); pump(0.5); ext2.status = .unknown

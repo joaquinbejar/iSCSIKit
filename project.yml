@@ -68,8 +68,8 @@ targets:
       path: App/Info.plist
       properties:
         CFBundleIconFile: AppIcon
-        CFBundleShortVersionString: 0.5.0
-        CFBundleVersion: 8
+        CFBundleShortVersionString: 0.6.0
+        CFBundleVersion: 9
         LSMinimumSystemVersion: "15.0"
         NSHumanReadableCopyright: "© 2026 Joaquin Bejar Garcia. MIT License."
         NSLocalNetworkUsageDescription: "iSCSIKit connects to iSCSI targets on your local network to present their storage as disks."
@@ -92,8 +92,6 @@ targets:
       - name: Embed iscsikitd
         script: |
           set -e
-          export PATH="/opt/homebrew/bin:$PATH"
-          export PKG_CONFIG_PATH=/opt/homebrew/lib/pkgconfig
           cd "$SRCROOT/Daemon"
           swift build -c release
           # Package the daemon as a nested .app bundle so it can carry its own
@@ -102,16 +100,12 @@ targets:
           # launch; only a bundle with embedded.provisionprofile is honored.
           DAPP="$CODESIGNING_FOLDER_PATH/Contents/Library/iSCSIKitDaemon.app"
           rm -rf "$DAPP"
-          mkdir -p "$DAPP/Contents/MacOS" "$DAPP/Contents/Frameworks"
+          mkdir -p "$DAPP/Contents/MacOS"
           cp -f .build/release/iscsikitd "$DAPP/Contents/MacOS/iSCSIKitDaemon"
           cp -f "$SRCROOT/Daemon/DaemonBundle-Info.plist" "$DAPP/Contents/Info.plist"
-          # Bundle libiscsi: hardened-runtime binaries cannot load Homebrew's
-          # ad-hoc-signed dylib (different team ID).
-          LIBISCSI=$(readlink -f /opt/homebrew/opt/libiscsi/lib/libiscsi.11.dylib)
-          cp -f "$LIBISCSI" "$DAPP/Contents/Frameworks/libiscsi.11.dylib"
-          install_name_tool -change /opt/homebrew/opt/libiscsi/lib/libiscsi.11.dylib \
-            @executable_path/../Frameworks/libiscsi.11.dylib \
-            "$DAPP/Contents/MacOS/iSCSIKitDaemon" 2>/dev/null || true
+          mkdir -p "$DAPP/Contents/Resources"
+          cp -f Sources/CLibISCSI/README.md "$DAPP/Contents/Resources/libiscsi.md"
+          cp -f Sources/CLibISCSI/LICENCE-LGPL-2.1.txt "$DAPP/Contents/Resources/"
           PROFILE="$SRCROOT/Daemon/signing/DaemonDeveloperID.provisionprofile"
           DEXT_ID="com.taunais.iscsi-initiator.dext"
           CHECK="$SRCROOT/scripts/check-userclient-access.py"
@@ -132,9 +126,6 @@ targets:
             cp -f "$PROFILE" "$DAPP/Contents/embedded.provisionprofile"
           fi
           if [ "$CODE_SIGNING_ALLOWED" = "YES" ] && [ -n "$EXPANDED_CODE_SIGN_IDENTITY" ]; then
-            codesign --force --options runtime --timestamp \
-              --sign "$EXPANDED_CODE_SIGN_IDENTITY" \
-              "$DAPP/Contents/Frameworks/libiscsi.11.dylib"
             DAEMON_ENTS=""
             if [ "$CONFIGURATION" = "Release" ]; then
               DAEMON_ENTS="--entitlements $SRCROOT/Daemon/Daemon-DeveloperID.entitlements"

@@ -45,7 +45,7 @@ guard arguments.count >= 3 || ["retire-driver", "status", "stop", "probe"].conta
       iscsikitd retire-driver           (stop an outdated driver; refused while it has disks)
       iscsikitd serve --config [path] [--idle]   (default: ~/Library/Application Support/iSCSIKit/targets.json;
                                                   idle: connect nothing until asked)
-      iscsikitd status|stop [--config path]      (of the running daemon)
+      iscsikitd status [--json] | stop [--config path]   (of the running daemon)
       iscsikitd connect|disconnect <iqn/lun>|--all [--config path]
 
     iscsi-url: iscsi://[user[%pass]@]host[:port]/target-iqn/lun
@@ -258,15 +258,24 @@ do {
             path = URL(fileURLWithPath: rest[index + 1])
             rest.removeSubrange(index...index + 1)
         }
+        let json = rest.contains("--json")
+        rest.removeAll { $0 == "--json" }
         let command = Control.Request.Command(rawValue: arguments[1])!
         guard command != .connect && command != .disconnect || rest.count == 1 else {
             fail("which target? Give its IQN and LUN as iqn/lun, or --all")
         }
         let reply = try Control.send(.init(command, target: rest.first == "--all" ? nil : rest.first),
                                      to: Control.path(besides: path))
-        for target in reply.targets {
-            print(([target.key, target.state.rawValue, target.writable ? "writable" : nil, target.disk]
-                   + target.volumes + [target.problem]).compactMap { $0 }.joined(separator: "\t"))
+        if json {
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+            encoder.dateEncodingStrategy = .iso8601
+            print(String(decoding: try encoder.encode(reply), as: UTF8.self))
+        } else {
+            for target in reply.targets {
+                print(([target.key, target.state.rawValue, target.writable ? "writable" : nil, target.disk]
+                       + target.volumes + [target.problem]).compactMap { $0 }.joined(separator: "\t"))
+            }
         }
         if let error = reply.error { fail(error) }
     default:

@@ -1,0 +1,22 @@
+/* What libiscsi's configure script finds on macOS. */
+#define HAVE_ARPA_INET_H 1
+#define HAVE_DISPATCH_DISPATCH_H 1
+#define HAVE_INTTYPES_H 1
+#define HAVE_MULTITHREADING 1
+#define HAVE_NETDB_H 1
+#define HAVE_NETINET_IN_H 1
+#define HAVE_NETINET_TCP_H 1
+#define HAVE_POLL_H 1
+#define HAVE_PTHREAD 1
+#define HAVE_PTHREAD_THREADID_NP 1
+#define HAVE_SOCKADDR_IN6 1
+#define HAVE_SOCK_SIN_LEN 1
+#define HAVE_STDATOMIC_H 1
+#define HAVE_STDINT_H 1
+#define HAVE_STDLIB_H 1
+#define HAVE_STRINGS_H 1
+#define HAVE_SYS_SOCKET_H 1
+#define HAVE_SYS_TIME_H 1
+#define HAVE_SYS_TYPES_H 1
+#define HAVE_SYS_UIO_H 1
+#define HAVE_UNISTD_H 1
