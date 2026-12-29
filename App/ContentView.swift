@@ -5,6 +5,7 @@ struct ContentView: View {
     @Environment(\.openWindow) private var openWindow
     @ObservedObject var store: TargetStore
     @ObservedObject var daemon: DaemonController
+    @ObservedObject var updates: Updates
 
     @State private var adding = false
     @State private var enablingWrites: ISCSITarget?
@@ -61,6 +62,10 @@ struct ContentView: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding()
+            }
+            if updates.available != nil {
+                Divider()
+                UpdateView(updates: updates).padding()
             }
             Divider()
             footer
@@ -255,6 +260,6 @@ struct ConnectionStatusView: View {
     // Never the user's own list: opening it moves its passwords.
     let path = FileManager.default.temporaryDirectory.appendingPathComponent("iSCSIKit-preview/targets.json")
     ContentView(store: TargetStore(path: path, defaults: UserDefaults(suiteName: "iSCSIKit-preview")!),
-                daemon: DaemonController(config: path, preview: Control.Reply()))
+                daemon: DaemonController(config: path, preview: Control.Reply()), updates: Updates())
         .environmentObject(ExtensionManager())
 }
