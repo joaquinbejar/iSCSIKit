@@ -14,6 +14,20 @@ public struct SCSICommand: Sendable {
     public var deadline: UInt64
     /// When it arrived, microseconds.
     public var arrived: UInt64
+    /// It was on the wire when a session was lost, and went out again.
+    var isRepeat = false
+
+    /// Reads and writes of given blocks: running one twice in a row leaves the
+    /// same as running it once. SYNCHRONIZE CACHE is not here: a target that
+    /// restarted has lost what it had not written, and must not say it is safe.
+    var canRepeat: Bool {
+        switch cdb.first {
+        case 0x08, 0x28, 0xA8, 0x88,  // READ
+             0x0A, 0x2A, 0xAA, 0x8A,  // WRITE
+             0x00, 0x12, 0x1A, 0x5A, 0x25, 0xA0: true  // TEST UNIT READY, INQUIRY, MODE SENSE, READ CAPACITY, REPORT LUNS
+        default: false
+        }
+    }
 
     public init(seq: UInt64, taskID: UInt64, targetID: UInt64, clientEpoch: UInt64, cdb: Data,
                 direction: Initiator.TransferDirection, transferLength: UInt32, payload: Data,
@@ -67,11 +81,16 @@ public protocol SCSITransport: AnyObject {
 
 /// Runs one target's commands and survives losing its session.
 ///
-/// Every submitted command is reported exactly once. Commands on the wire when
-/// a session is lost are never resent: whether the target ran them is unknown,
-/// and the kernel retries what it wants. Lost commands are reported once the new
-/// session is up, or at their deadline: reporting them earlier would burn the
-/// kernel's few retries during the outage. Commands not yet sent wait.
+/// Every submitted command is reported exactly once. When a session is lost,
+/// whether the target ran the commands on the wire is unknown. Once the new
+/// session is up, reads and writes go out again, once and before anything newer;
+/// what cannot be repeated is reported as failed. The kernel would retry most of
+/// them, but not all: some writes reached the application as errors. During the
+/// outage commands wait, until their deadline at most.
+///
+/// Repeating a write is safe for the same reason as the kernel's retry: `login`
+/// has ended whatever the target still had, and since the write was never
+/// reported, nobody has written newer data over it.
 ///
 /// Reporting a write as failed does not mean that the target will not run it.
 /// What holds is the order: after a command is lost, nothing is sent until
@@ -283,11 +302,19 @@ public final class SessionWorker: @unchecked Sendable {
         }
         failedLogins = 0
         recoveryScheduled = false
-        log("session restored; \(lost.count) command(s) failed back, \(waiting.count) waiting")
-        let ended = lost, ready = waiting
+        let time = now()
+        let again = lost.filter { $0.command.canRepeat && !$0.command.isRepeat && $0.command.deadline > time }
+            .sorted { $0.command.seq < $1.command.seq }
+        let ended = lost.filter { !$0.command.canRepeat || $0.command.isRepeat || $0.command.deadline <= time }
+        let ready = waiting
+        log("session restored; \(again.count) command(s) sent again, \(ended.count) failed back, \(waiting.count) waiting")
         lost.removeAll()
         waiting.removeAll()
         for entry in ended { report(entry.command, .transportFailure(entry.reason)) }
+        for var command in again.map(\.command) {
+            command.isRepeat = true
+            submit(command)
+        }
         for command in ready { submit(command) }
     }
 
