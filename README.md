@@ -57,15 +57,25 @@ it against the target with libiscsi's raw passthrough, and completes it back
 
 ## Status
 
-**Read only by default.** On macOS 27.3.1, notarized build 44 completed
-repeated APFS formats and verified concurrent reads and writes against an
-in-memory iSCSI target, including network faults and reconnects. It also
-passed formatting, integrity, daemon failure and load tests on one NAS LUN.
-See the [validation record](docs/VALIDATION-44.md) for scope and limits, and
-the [outage and sleep tests](docs/VALIDATION-0.2.2.md) for open problems.
-One of them affects erasing iSCSI disks on Macs with an AppleRAID volume.
-The [macOS 26 investigation](docs/WRITE-PATH-INVESTIGATION.md) covers the
-older controller path.
+It connects LUNs as disks, reads and writes them, and takes them
+through network outages. A target is read only until you allow writing to it.
+
+> **Up to 0.8.0, use it read only.** If the NAS lost power, those versions could
+> tell macOS that data was safe when the NAS had lost it, and damage the whole
+> volume. 0.9.0 fixes it ([details](docs/VALIDATION-0.9.0.md)).
+
+Tested on Apple Silicon with macOS 27.3.1, against an ASUSTOR NAS and, in virtual
+machines, TrueNAS 25.10, Linux LIO and tgt, and FreeBSD `ctld`:
+
+| What | Result |
+|---|---|
+| Power cuts of the target, TrueNAS and LIO, during writes | Nothing that was called safe is lost ([0.9.0](docs/VALIDATION-0.9.0.md)) |
+| Outages of 1 to 17 s, and restarts of the target, during writes | No file failed ([0.8.0](docs/VALIDATION-0.8.0.md)) |
+| Outages of up to 150 s, and 49 minutes of sleep | It recovers; a file being written can fail ([0.2.2](docs/VALIDATION-0.2.2.md)) |
+
+Not tested: Synology and QNAP, a physical NAS losing power, several days of use,
+and writing on any macOS other than 27.3.1. iSCSI is not a backup: keep a copy of
+what matters elsewhere.
 
 - [x] Discovery, login, CHAP and mutual CHAP, multi-session, reconnection,
       sleep/wake, launchd login agent
@@ -80,15 +90,20 @@ older controller path.
       checks, DATA PROTECT sense for anything else
 - [x] Transfers up to 1 MiB with software I/O. The older DMA path retains
       its single segment of 16 KiB.
-- [ ] Production use and recovery across different storage appliances
+- [ ] Endurance test of 72 hours, for 1.0
+- [ ] Multipath
+- [ ] More NAS models, tested as products
 
-> **Warning**. Use only disposable, exclusive LUNs. Enable writes only for
-> those. Each writable login requires a confirmed
-> LOGICAL UNIT RESET, which can abort commands from other initiators.
-> Writes need macOS 27.3 or later. On earlier versions the daemon stays read
-> only even if they are enabled, because write data was observed to arrive
-> as zeros. Version 0.2.0 does not have this check: do not enable writes
-> there on an earlier macOS.
+> **Before you allow writing**
+>
+> - Use a LUN that no other computer uses. Each writable login sends a
+>   LOGICAL UNIT RESET, which can abort their commands, and two computers writing
+>   to the same volume damage it.
+> - Writes need macOS 27.3 or later. On earlier versions the daemon stays read
+>   only even if they are allowed, because write data was observed to arrive as
+>   zeros.
+> - On a Mac with an AppleRAID volume, erasing any disk with `diskutil eraseDisk`
+>   can make macOS try to unmount the RAID too. Unmount the iSCSI disk first.
 
 ## Install a prebuilt app
 
@@ -99,7 +114,7 @@ System Settings. Choose **Add Target**, enter the address of your NAS, pick a
 target and choose Connect. Targets are read only by default (see Status). `docs/SIGNING.md` explains how to verify
 the signatures and entitlements of any build.
 
-Version 0.8.0 ships driver build 48, the same as 0.3.0. Its code is that of
+Version 0.9.0 ships driver build 48, the same as 0.3.0. Its code is that of
 build 44. Before upgrading, choose **Disconnect All** and turn off
 **Connect at login** (up to 0.4.0, remove the login agent).
 
@@ -193,11 +208,20 @@ iscsikitd serve \
 # Ctrl-C unregisters the targets and logs out cleanly.
 ```
 
-On a transport error the daemon closes the session and fails outstanding
-commands. The kernel may retry them. The daemon never resends an issued
-command and requires a fresh login before sending more. A lost response
-leaves the outcome of the original write uncertain. Waking from sleep
-also resets each session.
+When a session is lost the daemon logs in again and, before anything newer,
+repeats two things in their original order:
+
+- Writes that the target had answered and that no `SYNCHRONIZE CACHE` had covered
+  yet. If the target restarted, it may have lost them, and it would still answer
+  that everything is safe. The daemon keeps them in memory, 128 MiB per LUN plus
+  what is on its way; past 64 MiB it asks for a flush itself.
+- Reads, writes, `UNMAP` and `SYNCHRONIZE CACHE` that had no answer, once and
+  within their deadline. Anything else is reported to macOS as failed.
+
+If the target refuses a write that has to be repeated, the next
+`SYNCHRONIZE CACHE` fails, so that the application knows. The copy is in the
+memory of the daemon: it does not cover the target losing power when the Mac
+loses it too, or while the daemon is not running. Waking from sleep also starts a new session.
 
 ### Managing targets from the app
 

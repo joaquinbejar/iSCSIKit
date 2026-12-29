@@ -19,7 +19,7 @@ fault named in it and removes the file. To hit a specific transfer instead
 of filesystem metadata, write e.g. "slow write 1048576" or "drop read 1048576"
 to the file. The last field is the exact transfer length in bytes.
 """
-import argparse, hashlib, hmac, os, socket, struct, threading
+import argparse, hashlib, hmac, os, signal, socket, struct, threading
 
 parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
 parser.add_argument("--port", type=int, default=0)
@@ -28,6 +28,8 @@ parser.add_argument("--control")
 parser.add_argument("--power-on", action="store_true", help="each session first hears of a power on")
 parser.add_argument("--cut", type=int, metavar="N", help="connection I is cut after sending I*N bytes")
 parser.add_argument("--refuse-reset", action="store_true", help="answer resets with 'not supported'")
+parser.add_argument("--volatile", action="store_true",
+                    help="keep writes in a cache until a flush; SIGUSR1 restarts the target and loses them")
 parser.add_argument("--chap", nargs="+", metavar="TEXT",
                     help="USER PASSWORD [OWN_USER OWN_PASSWORD]: refuse logins without them, and answer "
                          "mutual CHAP with the second pair. Made-up values only: they show in ps")
@@ -38,7 +40,9 @@ if args.chap and len(args.chap) not in (2, 4):
 BLOCK, BLOCKS = 512, args.mib * 2048
 FAULTS = {1000: "drop", 1001: "hang", 1002: "silent", 1003: "late", 1004: "slow", 1005: "short"}
 disk = bytearray(BLOCK * BLOCKS)
-used, lock = set(), threading.Lock()
+platter = bytearray(disk)  # what survives a restart, with --volatile
+open_sockets = set()
+used, lock = set(), threading.RLock()  # the signal handler takes it too
 resets = 0  # LOGICAL UNIT RESETs so far
 
 
@@ -279,6 +283,8 @@ class Connection:
         elif op == 0xA0:
             out = struct.pack(">IIQ", 8, 0, 0)
         elif op in (0x35, 0x91):
+            with lock:
+                platter[:] = disk
             say("sync")
         elif op in (0x1A, 0x5A) and cdb[2] & 0x3F in (0x08, 0x3F):
             # Caching page with the write cache on, so that the host sends flushes.
@@ -337,6 +343,7 @@ class Connection:
         self.send(0x22, 0x80, struct.unpack(">I", h[16:20])[0], response=0 if supported else 5)
 
     def serve(self):
+        open_sockets.add(self.s)
         try:
             while True:
                 h = receive(self.s, 48)
@@ -364,12 +371,26 @@ class Connection:
                     self.send(0x20, 0x80, struct.unpack(">I", h[16:20])[0], ttt=0xFFFFFFFF)
         except (ConnectionError, OSError):
             pass
+        open_sockets.discard(self.s)
         self.s.close()
+
+
+def restart(*_):
+    with lock:
+        disk[:] = platter
+        print("restarted", flush=True)
+    for s in list(open_sockets):
+        try:
+            s.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
 
 
 if __name__ == "__main__":
     loopback = socket.inet_ntoa(struct.pack("!I", socket.INADDR_LOOPBACK))
     listener = socket.create_server((loopback, args.port))
+    if args.volatile:
+        signal.signal(signal.SIGUSR1, restart)
     say(f"port {listener.getsockname()[1]}")
     while True:
         connection, _ = listener.accept()

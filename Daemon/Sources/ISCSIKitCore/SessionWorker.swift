@@ -22,13 +22,12 @@ public struct SCSICommand: Sendable {
         switch cdb.first {
         case 0x08, 0x28, 0xA8, 0x88,  // READ
              0x0A, 0x2A, 0xAA, 0x8A,  // WRITE
-             0x42,  // UNMAP
+             0x2E, 0xAE, 0x8E, 0x41, 0x93, 0x42,  // WRITE AND VERIFY, WRITE SAME, UNMAP
              0x00, 0x12, 0x1A, 0x5A, 0x25, 0xA0: true  // TEST UNIT READY, INQUIRY, MODE SENSE, READ CAPACITY, REPORT LUNS
         default: isFlush
         }
     }
-    /// SYNCHRONIZE CACHE. A target that restarted has lost what it had not
-    /// written, and would still answer that all is safe.
+    /// SYNCHRONIZE CACHE.
     var isFlush: Bool { cdb.first == 0x35 || cdb.first == 0x91 }
 
     public init(seq: UInt64, taskID: UInt64, targetID: UInt64, clientEpoch: UInt64, cdb: Data,
@@ -39,7 +38,8 @@ public struct SCSICommand: Sendable {
         self.targetID = targetID
         self.clientEpoch = clientEpoch
         self.cdb = cdb
-        self.direction = direction
+        // macOS calls WRITE SAME without data a write, and TrueNAS refuses it so.
+        self.direction = transferLength == 0 ? .none : direction
         self.transferLength = transferLength
         self.payload = payload
         self.deadline = deadline
@@ -86,14 +86,17 @@ public protocol SCSITransport: AnyObject {
 /// Every submitted command is reported exactly once. When a session is lost,
 /// whether the target ran the commands on the wire is unknown. Once the new
 /// session is up, what can be repeated goes out again, once and before anything
-/// newer; the rest is reported as failed. So is a flush, if the target was away
-/// for long enough to have restarted. The kernel would retry most of
-/// them, but not all: some writes reached the application as errors. During the
-/// outage commands wait, until their deadline at most.
+/// newer; the rest is reported as failed. The kernel would retry most of them,
+/// but not all: some writes reached the application as errors. During the outage
+/// commands wait, until their deadline at most.
 ///
 /// Repeating a write is safe for the same reason as the kernel's retry: `login`
 /// has ended whatever the target still had, and since the write was never
 /// reported, nobody has written newer data over it.
+///
+/// The target may also have restarted and lost writes that it had answered but
+/// not flushed, and it would still say yes to the next flush. So those writes
+/// are kept (`WriteJournal`) and written again, in order, before anything else.
 ///
 /// Reporting a write as failed does not mean that the target will not run it.
 /// What holds is the order: after a command is lost, nothing is sent until
@@ -124,21 +127,36 @@ public final class SessionWorker: @unchecked Sendable {
     private var nextLogin: UInt64 = 0
     private var stopped = false
     private var peerAsked = false
-    /// When the target last answered anything.
-    private var lastHeard: UInt64 = 0
-    /// No NAS loses its cache and starts again in less.
-    static let shortestRestart: UInt64 = 25_000
+    private var journal: WriteJournal
+    /// The part of the journal still to be written again on this session. Nil:
+    /// none, and commands go straight out.
+    private var replay: Replay?
+    /// Our own flush on the wire, which the kernel knows nothing about.
+    private var ownFlush: UInt64?
+    private var nextOwnSeq = UInt64.max
+    private var nextOwnFlush: UInt64 = 0
+
+    private struct Replay {
+        var next: ArraySlice<WriteJournal.Entry>
+        var onWire: [Int: (entry: WriteJournal.Entry, deadline: UInt64)] = [:]
+        /// The target is busy: nothing more until the next `tick`.
+        var paused = false
+    }
+    static let replayTimeout: UInt64 = 30_000, replayDepth = 16, flushTimeout: UInt64 = 60_000
     public private(set) var recoveries = 0
 
     /// - Parameters:
     ///   - runLater: runs a block on the session's queue after the current one.
     ///   - now: milliseconds, monotonic.
-    public init(makeTransport: @escaping () throws -> SCSITransport,
+    ///   - journalLimit: bytes answered and not flushed before we flush ourselves;
+    ///     at twice as many, commands wait for that flush.
+    public init(journalLimit: Int = 64 << 20, makeTransport: @escaping () throws -> SCSITransport,
                 runLater: @escaping (@escaping @Sendable () -> Void) -> Void,
                 now: @escaping () -> UInt64,
                 log: @escaping (String) -> Void = { _ in },
                 onChange: @escaping (_ connected: Bool) -> Void = { _ in },
                 report: @escaping Report) {
+        journal = WriteJournal(limit: journalLimit)
         self.makeTransport = makeTransport
         self.runLater = runLater
         self.now = now
@@ -173,7 +191,12 @@ public final class SessionWorker: @unchecked Sendable {
             report(command, .transportFailure("session closed"))
         } else if command.deadline <= now() {
             report(command, .timedOut(sent: false))
-        } else if transport == nil || recoveryScheduled {
+        } else if [0x7F, 0x89, 0x8B, 0x9C].contains(command.cdb.first) {
+            // COMPARE AND WRITE and others that change blocks in ways that cannot
+            // be written again later. macOS does not use them.
+            let sense = Data([0x70, 0, 5, 0, 0, 0, 0, 10, 0, 0, 0, 0, 0x20, 0, 0, 0, 0, 0])
+            report(command, .answered(.init(status: 2, dataIn: Data(), sense: sense, residual: 0)))
+        } else if transport == nil || recoveryScheduled || replay != nil || journal.isFull {
             waiting.append(command)
         } else {
             send(command)
@@ -198,8 +221,15 @@ public final class SessionWorker: @unchecked Sendable {
             let time = now()
             if let late = onWire.values.first(where: { $0.deadline <= time }) {
                 reset("no answer to task \(late.taskID) seq \(late.seq) in time")
+            } else if replay?.onWire.values.contains(where: { $0.deadline <= time }) == true {
+                reset("no answer to a repeated write in time")
             } else {
-                if transport.unansweredPings == 0 { lastHeard = time }
+                if replay?.paused == true {
+                    replay!.paused = false
+                    continueReplay()
+                }
+                flushIfFull()
+                guard transport === self.transport, !recoveryScheduled else { return }
                 do {
                     try transport.keepAlive()
                 } catch {
@@ -237,6 +267,7 @@ public final class SessionWorker: @unchecked Sendable {
             guard let self, self.generation == mine else { return true }
             let time = self.now()
             return self.onWire.values.contains { $0.deadline <= time }
+                || self.replay?.onWire.values.contains { $0.deadline <= time } == true
         }
         do {
             try fresh.login()
@@ -247,13 +278,19 @@ public final class SessionWorker: @unchecked Sendable {
         }
         transport = fresh
         peerAsked = true
-        lastHeard = now()
         onChange(true)
     }
 
     private func send(_ command: SCSICommand) {
         guard let transport else { return waiting.append(command) }
+        if command.isFlush, command.seq != ownFlush, journal.mustFailFlush() {
+            log("a flush fails: the target would not take or keep earlier writes")
+            // MEDIUM ERROR, write error. A failed transport would only be tried again.
+            let sense = Data([0x70, 0, 3, 0, 0, 0, 0, 10, 0, 0, 0, 0, 0x0C, 0, 0, 0, 0, 0])
+            return report(command, .answered(.init(status: 2, dataIn: Data(), sense: sense, residual: 0)))
+        }
         let mine = generation
+        if command.isFlush { journal.flushSent(command) }
         onWire[command.seq] = command
         do {
             try transport.send(command) { [weak self] result in
@@ -261,7 +298,7 @@ public final class SessionWorker: @unchecked Sendable {
             }
         } catch {
             // Refused locally, so it never reached the wire.
-            if onWire.removeValue(forKey: command.seq) != nil {
+            if onWire.removeValue(forKey: command.seq) != nil, command.seq != ownFlush {
                 report(command, .transportFailure("\(error)"))
             }
             reset("\(error)")
@@ -273,12 +310,34 @@ public final class SessionWorker: @unchecked Sendable {
         guard mine == generation, let command = onWire.removeValue(forKey: seq) else { return }
         switch result {
         case .success(let raw):
-            lastHeard = now()
-            report(command, .answered(raw))
+            let held = journal.isFull
+            journal.answered(command, raw)
+            if seq == ownFlush {
+                ownFlush = nil
+                if raw.status != 0 { nextOwnFlush = now() + 2_000 }
+            } else {
+                report(command, .answered(raw))
+            }
+            flushIfFull()
+            if held, !journal.isFull, transport != nil, !recoveryScheduled {
+                let ready = waiting
+                waiting.removeAll()
+                for command in ready { submit(command) }
+            }
         case .failure(let error):
             lost.append((command, "\(error)"))
             reset("\(error)")
         }
+    }
+
+    /// The kernel can go for gigabytes without a flush; the journal cannot.
+    private func flushIfFull() {
+        guard journal.wantsFlush, ownFlush == nil, replay == nil, now() >= nextOwnFlush, transport != nil, !recoveryScheduled, !stopped else { return }
+        let seq = nextOwnSeq
+        nextOwnSeq -= 1
+        ownFlush = seq
+        send(SCSICommand(seq: seq, taskID: 0, targetID: 0, clientEpoch: 0, cdb: Data([0x35] + [UInt8](repeating: 0, count: 9)),
+                         direction: .none, transferLength: 0, payload: Data(), deadline: now() + Self.flushTimeout))
     }
 
     /// Closes the current transport. Completions it makes from now on belong to
@@ -287,6 +346,10 @@ public final class SessionWorker: @unchecked Sendable {
         generation += 1
         lost += onWire.values.sorted { $0.seq < $1.seq }.map { ($0, reason) }
         onWire.removeAll()
+        if let own = ownFlush { lost.removeAll { $0.command.seq == own } }
+        ownFlush = nil
+        replay = nil
+        journal.sessionLost()
         let old = transport
         transport = nil
         old?.onFailure = nil
@@ -299,7 +362,6 @@ public final class SessionWorker: @unchecked Sendable {
         drop(reason)
         // Logging in may block for a while; what is due does not wait for it.
         expire()
-        let heard = lastHeard
         do {
             try connect()
         } catch {
@@ -313,16 +375,57 @@ public final class SessionWorker: @unchecked Sendable {
         }
         failedLogins = 0
         recoveryScheduled = false
+        let entries = journal.entries
+        guard !entries.isEmpty else { return release() }
+        log("writing again \(entries.count) write(s) not flushed yet, \(journal.bytes / 1024) KiB")
+        replay = Replay(next: entries[...])
+        continueReplay()
+    }
+
+    /// In order where they overlap, some at a time where they do not.
+    private func continueReplay() {
+        let mine = generation
+        while let transport, mine == generation, !recoveryScheduled, let entry = replay?.next.first, !replay!.paused,
+              replay!.onWire.count < Self.replayDepth, !replay!.onWire.values.contains(where: { $0.entry.blocks.overlaps(entry.blocks) }) {
+            replay!.next.removeFirst()
+            replay!.onWire[entry.number] = (entry, now() + Self.replayTimeout)
+            do {
+                try transport.send(entry.command) { [weak self] result in
+                    self?.replayed(entry, generation: mine, result)
+                }
+            } catch {
+                return reset("\(error)")
+            }
+        }
+        guard mine == generation, !recoveryScheduled, let replay, replay.next.isEmpty, replay.onWire.isEmpty else { return }
+        self.replay = nil
+        release()
+    }
+
+    private func replayed(_ entry: WriteJournal.Entry, generation mine: Int, _ result: Result<Initiator.RawResult, Error>) {
+        guard mine == generation, replay?.onWire.removeValue(forKey: entry.number) != nil else { return }
+        switch result {
+        case .failure(let error):
+            return reset("\(error)")
+        case .success(let raw) where raw.status == 0: break
+        case .success(let raw) where raw.isPassing:
+            // What waits meanwhile fails at its deadline, as in an outage.
+            replay!.next.insert(entry, at: replay!.next.startIndex)
+            replay!.paused = true
+        case .success(let raw):
+            log("a write could not be repeated: status \(raw.status)")
+            journal.couldNotRepeat(entry)
+        }
+        continueReplay()
+    }
+
+    /// The session is as good as the lost one: what waited for it goes out.
+    private func release() {
         let time = now()
-        let mayHaveRestarted = time - heard >= Self.shortestRestart
         var again: [SCSICommand] = [], ended: [(command: SCSICommand, reason: String)] = []
         for entry in lost.sorted(by: { $0.command.seq < $1.command.seq }) {
             let command = entry.command
-            if command.canRepeat, !command.isRepeat, command.deadline > time, !(command.isFlush && mayHaveRestarted) {
-                again.append(command)
-            } else {
-                ended.append(entry)
-            }
+            if command.canRepeat, !command.isRepeat, command.deadline > time { again.append(command) } else { ended.append(entry) }
         }
         let ready = waiting
         log("session restored; \(again.count) command(s) sent again, \(ended.count) failed back, \(waiting.count) waiting")
@@ -334,6 +437,7 @@ public final class SessionWorker: @unchecked Sendable {
             submit(command)
         }
         for command in ready { submit(command) }
+        flushIfFull()
     }
 
     /// Without a session there is nothing better to wait for than the deadline.
