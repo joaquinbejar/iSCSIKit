@@ -5,6 +5,7 @@ import ISCSIKitCore
 // iscsikitd — iSCSIKit daemon CLI.
 //
 //   iscsikitd discover <portal>
+//   iscsikitd probe                                  (Probe.Request on stdin, for the app)
 //   iscsikitd info <iscsi-url>
 //   iscsikitd verify <iscsi-url>                     (raw READ(16) smoke test)
 //   iscsikitd readback <iscsi-url> --lba N [--blocks M]
@@ -32,7 +33,7 @@ func fail(_ message: String) -> Never {
 setvbuf(stdout, nil, _IOLBF, 0)
 
 let arguments = CommandLine.arguments
-guard arguments.count >= 3 || ["retire-driver", "status", "stop"].contains(arguments.last) else {
+guard arguments.count >= 3 || ["retire-driver", "status", "stop", "probe"].contains(arguments.last) else {
     fail("""
     usage:
       iscsikitd discover <portal>
@@ -236,6 +237,9 @@ do {
                 print("  verified \(ops * ioSize / 1_048_576) MiB (\(ops) x \(ioSize / 1024)K) read back, all match")
             }
         }
+    case "probe":
+        let request = try JSONDecoder().decode(Probe.Request.self, from: FileHandle.standardInput.readDataToEndOfFile())
+        FileHandle.standardOutput.write(try JSONEncoder().encode(Probe.run(request)))
     case "retire-driver":
         try DextClient(queue: .main, anyVersion: true).retire()
     case "serve":

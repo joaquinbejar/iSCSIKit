@@ -401,8 +401,7 @@ final class SessionPump: @unchecked Sendable {
                 try session.queue.sync { try identify(session) }
                 try checkKnownDisk(session, key)
                 for other in lock.withLock({ blockedSlots }) where try driver.claimTarget(other, identity: session.identity) {
-                    throw ISCSIError.libiscsi("its disk is still in use from an earlier connection. "
-                                              + "Eject it and restart the daemon")
+                    throw ISCSIError.libiscsi("Its disk is still in use from an earlier connection. Eject it and try again.")
                 }
                 try claim(slot, identity: session.identity)
                 try serve(session, key)
@@ -426,7 +425,7 @@ final class SessionPump: @unchecked Sendable {
             let others = links.filter { $0.key != key && ![.disconnected, .failed].contains($0.value.state) }
             let used = blockedSlots.union(others.values.compactMap(\.slot)).union(sessions.keys)
             guard let slot = connections.slot(for: key, of: UInt64(ISCSIKIT_MAX_TARGETS), unavailable: used) else {
-                throw ISCSIError.libiscsi("at most \(ISCSIKIT_MAX_TARGETS) targets can be connected at once")
+                throw ISCSIError.libiscsi("No more targets can be connected at once.")
             }
             links[key]?.slot = slot
             return slot
@@ -493,19 +492,27 @@ final class SessionPump: @unchecked Sendable {
     /// Nil once the disk is gone. The other targets go on meanwhile.
     private func close(_ link: Link) -> String? {
         guard let slot = link.slot, let session = lock.withLock({ sessions[slot] }) else { return nil }
-        if let reason = disks.prepare([slot], silentTarget) { return reason }
+        if let reason = disks.prepare([slot], silentTarget) { return Self.plain(reason) }
         // With the volumes unmounted only the kernel's polling is left. A login
         // in progress ends by its own time limits.
         guard BoundedClose.run([Self.closing(session)], within: 60) else {
-            return "its session did not close in time. Try again"
+            return "The connection did not close in time. Try again."
         }
         do { try driver.unregisterTarget(slot) } catch { return "\(error)" }
         // Longer than the driver itself waits for the target's tasks (30 s).
         guard waitUntil(seconds: 35, { try self.driver.claimTarget(slot, identity: 0) }) else {
-            return "macOS did not let go of the disk. Try again, or restart the Mac"
+            return "macOS did not let go of the disk. Try again, or restart the Mac."
         }
         lock.withLock { sessions[slot] = nil }
         return nil
+    }
+
+    /// diskutil and the registry name partitions; the app shows this instead.
+    private static func plain(_ reason: String) -> String {
+        guard reason.contains("could not be unmounted") || reason.contains("is in use")
+                || reason.contains("still in use") else { return reason }
+        logError(reason)
+        return "A file or program is using the disk. Close it and try again."
     }
 
     private func retryFailed() {
@@ -843,12 +850,12 @@ final class SessionPump: @unchecked Sendable {
         // A signal during a connection must not take a partial set of devices.
         let reason = waitUntil(seconds: 40, { self.lock.withLock { self.operations == 0 } })
             ? disks.prepare(Set(slotsInUse()), silentTarget)
-            : "a target is still connecting or disconnecting"
+            : "A target is still connecting or disconnecting. Try again."
         if let reason {
             logError("not stopping: \(reason)")
             lock.withLock {
                 stopping = false
-                stopProblem = reason
+                stopProblem = Self.plain(reason)
             }
             return
         }
@@ -885,7 +892,8 @@ final class SessionPump: @unchecked Sendable {
             }
         }
         for (id, _, answered) in asked where answered.wait(timeout: end) == .timedOut {
-            return "target \(id) does not answer and has mounted volumes. Retry when it is back"
+            logError("target \(id) does not answer")
+            return "The target does not answer and has mounted volumes. Try again when it is back."
         }
         return nil
     }

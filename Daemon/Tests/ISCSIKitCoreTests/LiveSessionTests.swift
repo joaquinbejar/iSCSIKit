@@ -64,6 +64,44 @@ final class LiveSessionTests: XCTestCase, @unchecked Sendable {
         initiator.disconnect()
     }
 
+    func testFindingTargetsAndLUNs() throws {
+        let portal = "127.0.0.1:\(events("port")[0])"
+        let found = Probe.run(.init(portal: portal))
+        XCTAssertEqual(found.targets, ["iqn.test:b.last", "iqn.test:t"])
+        XCTAssertNil(found.error)
+        XCTAssertEqual(found.targets.map(Probe.shortName), ["last", "t"])
+        let inside = Probe.run(.init(portal: portal, target: "iqn.test:t"))
+        XCTAssertEqual(inside.luns, [.init(number: 0, model: "FAKE TARGET", bytes: 2 << 20)])
+        XCTAssertEqual(lock.withLock { log.filter { $0 == "reset" }.count }, 1, "only the one of this test's own session")
+
+        tearDown()
+        forget()
+        try launch(["--chap", "me", "made-up-pass1"],
+                   chap: .init(username: "me", password: "made-up-pass1"))
+        var closed = Probe.Request(portal: "127.0.0.1:\(events("port")[0])", target: "iqn.test:t")
+        XCTAssertTrue(Probe.run(closed).refused, "\(Probe.run(closed))")
+        closed.username = "me"
+        closed.secrets.password = "another-pass1"
+        XCTAssertTrue(Probe.run(closed).refused, "\(Probe.run(closed))")
+        closed.secrets.password = "made-up-pass1"
+        XCTAssertEqual(Probe.run(closed).luns.count, 1)
+
+        tearDown()
+        let down = Probe.run(.init(portal: closed.portal))
+        XCTAssertTrue(down.error?.contains("does not accept the connection") == true, down.error ?? "")
+        forget()
+        try launch()  // for tearDown
+    }
+
+    func testLUNNumbers() {
+        func list(_ entries: [[UInt8]]) -> [Int32] {
+            Initiator.lunNumbers(Data([0, 0, 0, UInt8(entries.count * 8), 0, 0, 0, 0] + entries.flatMap { $0 + [0, 0, 0, 0, 0, 0] }))
+        }
+        XCTAssertEqual(list([[0, 0], [0, 7], [0x41, 0x02], [0xC1, 0x01]]), [0, 7, 258])  // the last is a well-known LUN
+        XCTAssertEqual(Initiator.lunNumbers(Data([0, 0, 0, 64, 0, 0, 0, 0])), [], "cut short")
+        XCTAssertEqual(Initiator.lunNumbers(Data()), [])
+    }
+
     func testCHAP() throws {
         let mine = CHAPCredentials(username: "me", password: "s3%cr/et-made-up")
         let theirs = CHAPCredentials(username: "nas", password: "m1rr@r-made-up")

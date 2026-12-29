@@ -5,11 +5,14 @@ import Foundation
 public enum ISCSIError: Error, CustomStringConvertible {
     case contextCreationFailed
     case libiscsi(String)
+    /// The target asks for a user and password, or refused the ones given.
+    case refused
 
     public var description: String {
         switch self {
         case .contextCreationFailed: return "could not create iscsi context"
         case .libiscsi(let message): return message
+        case .refused: return "The target refused the user or password."
         }
     }
 }
@@ -41,7 +44,7 @@ public struct CHAPCredentials: Sendable {
 public final class Initiator {
     public static let defaultInitiatorName = "iqn.2026-08.com.taunais.iscsikit:initiator"
 
-    private let context: OpaquePointer
+    let context: OpaquePointer
 
     public init(initiatorName: String = Initiator.defaultInitiatorName) throws {
         guard let ctx = iscsi_create_context(initiatorName) else {
@@ -54,24 +57,28 @@ public final class Initiator {
         iscsi_destroy_context(context)
     }
 
-    private func lastError() -> ISCSIError {
+    func lastError() -> ISCSIError {
         let text = iscsi_get_error(context).map { String(cString: $0) } ?? "unknown libiscsi error"
-        // What libiscsi says when nobody takes the connection.
+        // What libiscsi says when nobody takes the connection, and also when the
+        // target closes it at the same time as it refuses the login.
         guard !text.contains("Can not reconnect right now") else {
-            return .libiscsi("the target does not accept the connection: is it on, and are the address and port right?")
+            return .libiscsi("The target does not accept the connection. Check that it is on, its address and port, "
+                             + "and the user and password.")
         }
+        if text.contains("Authentication failure(") || text.contains("Authorization failure(") { return .refused }
         return .libiscsi(text)
     }
 
-    private func check(_ result: Int32) throws {
+    func check(_ result: Int32) throws {
         guard result == 0 else { throw lastError() }
     }
 
     // MARK: - Discovery
 
     /// SendTargets discovery against a portal ("host" or "host:port").
-    public func discoverTargets(portal: String) throws -> [DiscoveredTarget] {
+    public func discoverTargets(portal: String, chap: CHAPCredentials? = nil) throws -> [DiscoveredTarget] {
         try check(iscsi_set_session_type(context, ISCSI_SESSION_DISCOVERY))
+        if let chap { try check(iscsi_set_initiator_username_pwd(context, chap.username, chap.password)) }
         try check(iscsi_connect_sync(context, portal))
         try check(iscsi_login_sync(context))
         defer { iscsi_disconnect(context) }

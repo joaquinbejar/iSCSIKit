@@ -37,7 +37,8 @@ for i in "${!suites[@]}"; do
         echo "ok    ${suites[$i]}"
     else
         echo "FAIL  ${suites[$i]}"
-        tail -40 "$out/${suites[$i]}.log"
+        grep -E 'error:|FAIL' "$out/${suites[$i]}.log" | head -20
+        tail -20 "$out/${suites[$i]}.log"
         rc=1
     fi
 done

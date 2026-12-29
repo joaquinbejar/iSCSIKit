@@ -337,6 +337,11 @@ class Connection:
                     self.data_out(h, data)
                 elif op == 0x02:
                     self.task_management(h)
+                elif op == 0x04:  # SendTargets
+                    self.cmd = struct.unpack(">I", h[24:28])[0] + (not h[0] & 0x40)
+                    here = "%s:%d,1" % self.s.getsockname()[:2]
+                    self.send(0x24, 0x80, struct.unpack(">I", h[16:20])[0], ttt=0xFFFFFFFF, data="".join(
+                        f"TargetName={name}\0TargetAddress={here}\0" for name in ("iqn.test:t", "iqn.test:b.last")).encode())
                 elif op == 0x00:
                     if not h[0] & 0x40:
                         self.cmd = struct.unpack(">I", h[24:28])[0] + 1
