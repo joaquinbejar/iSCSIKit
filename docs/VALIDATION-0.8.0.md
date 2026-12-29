@@ -1,5 +1,9 @@
 # Validación para la 0.8.0
 
+> Esta versión puede dar por guardados datos que el NAS perdió al quedarse sin
+> corriente. El límite de 25 segundos descrito abajo no bastaba. Corregido en la
+> [0.9.0](VALIDATION-0.9.0.md).
+
 Pruebas del 29 de diciembre de 2026 en Apple Silicon con macOS 27.3.1, la
 extensión 48, que no cambia, y el daemon 0.8.0 firmado.
 

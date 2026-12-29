@@ -330,6 +330,35 @@ final class LiveSessionTests: XCTestCase, @unchecked Sendable {
         assertData(submit(lba: 1003), 5)
     }
 
+    /// The target answers writes, restarts, and has forgotten them.
+    func testWritesLostInARestartAreWrittenAgainBeforeAFlush() throws {
+        tearDown()
+        forget()
+        try launch(["--volatile"])
+        for n: UInt64 in 0..<20 { assertWritten(submit(lba: n * 32, write: UInt8(n + 1))) }
+        assertWritten(submit(lba: 0, write: 99))  // the last word on these blocks
+        kill(target.processIdentifier, SIGUSR1)
+        XCTAssertTrue(wait { self.lock.withLock { self.log.contains("restarted") } })
+        let flush = flush()
+        guard case .answered(let r)? = outcome(flush) else { return XCTFail("no answer to the flush") }
+        XCTAssertEqual(r.status, 0)
+        let logins = events("login").count
+        kill(target.processIdentifier, SIGUSR1)
+        XCTAssertTrue(wait { self.events("login").count > logins })
+        assertData(submit(lba: 0), 99)
+        for n: UInt64 in 1..<20 { assertData(submit(lba: n * 32), UInt8(n + 1)) }
+        XCTAssertEqual(events("write").count, 42, "each twice: flushed writes are not kept")
+    }
+
+    private func flush() -> UInt64 {
+        seq += 1
+        let command = SCSICommand(seq: seq, taskID: seq, targetID: 0, clientEpoch: 1, cdb: Data([0x35] + [UInt8](repeating: 0, count: 9)),
+                                  direction: .none, transferLength: 0, payload: Data(),
+                                  deadline: clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1_000_000 + 30_000)
+        queue.async { self.worker.submit(command) }
+        return seq
+    }
+
     private func overwriteASlowWrite() -> UInt64 {
         guard case .timedOut(sent: true)? = outcome(submit(lba: 1004, write: 1, timeout: 500)) else {
             XCTFail("not timed out")
