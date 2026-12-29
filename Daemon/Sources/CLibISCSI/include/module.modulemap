@@ -1,0 +1,5 @@
+module CLibISCSI [system] {
+    header "iscsi/iscsi.h"
+    header "iscsi/scsi-lowlevel.h"
+    export *
+}

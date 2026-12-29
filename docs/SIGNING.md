@@ -100,7 +100,6 @@ same string; otherwise the build is not functional, regardless of notarization.
 
 - Every Mach-O signed with Developer ID Application, `--options runtime`,
   `--timestamp`; no `get-task-allow` (`CODE_SIGN_INJECT_BASE_ENTITLEMENTS: NO`).
-- `libiscsi.11.dylib` is embedded in the daemon bundle and re-signed with the
-  same identity (the hardened runtime refuses Homebrew's signature).
+- libiscsi is compiled into the daemon: no library to embed or sign.
 - `xcrun notarytool submit --keychain-profile iscsikit-notary --wait`, then
   `xcrun stapler staple`, then `spctl -a -v` on the app.

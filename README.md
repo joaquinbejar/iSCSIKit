@@ -111,8 +111,7 @@ measurement on the same hardware and workload.
 ## Requirements
 
 - Apple Silicon Mac, macOS 15+
-- Xcode 26+, [XcodeGen](https://github.com/yonaskolb/XcodeGen), libiscsi
-  (`brew install xcodegen libiscsi`)
+- Xcode 26+, [XcodeGen](https://github.com/yonaskolb/XcodeGen) (`brew install xcodegen`)
 - An Apple Developer Program membership with the DriverKit development
   capabilities enabled on the dext's App ID (self-service under
   *Identifiers › Additional Capabilities*):
@@ -253,7 +252,7 @@ project.yml                 XcodeGen spec (app + dext targets, signing)
 App/                        SwiftUI container app (dext activation UI)
 Dext/                       DriverKit extension (.iig interfaces + C++)
 Daemon/                     SwiftPM package
-  Sources/CLibISCSI/          libiscsi system-library shim
+  Sources/CLibISCSI/          libiscsi 1.20.3 with one fix (LGPL)
   Sources/CISCSIKitShared/    wire protocol shared with the dext
   Sources/ISCSIKitCore/       Swift iSCSI session wrapper
   Sources/iscsikitd/          CLI daemon + IOKit client + session pump
@@ -282,7 +281,8 @@ feel free to contact the project maintainer:
 
 We appreciate your interest and look forward to your contributions!
 
-**License**: MIT
+**License**: MIT. The daemon includes libiscsi, under the LGPL 2.1 or later
+(`Daemon/Sources/CLibISCSI`).
 
 <!-- related-projects:start -->
 ## Related projects
