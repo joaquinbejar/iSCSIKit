@@ -1,0 +1,305 @@
+import CISCSIKitShared
+import ISCSIKitCore
+import XCTest
+@testable import iscsikitd
+
+/// The driver's rules for targets (Dext/TargetTable.h), in memory.
+private final class FakeDriver: TargetDriver, @unchecked Sendable {
+    var onTaskPending: ((UInt64, UInt64) -> Void)?
+    let queue: DispatchQueue
+    private let lock = NSLock()
+    private var identities: [UInt64: UInt64] = [:]
+    private var published: Set<UInt64> = []
+    private var tasks: [UInt64: ISCSIKitTaskDescriptor] = [:]
+    private var outcomes: [UInt64: ISCSIKitTaskResponse] = [:]
+    private var seq: UInt64 = 0
+    var stuck: Set<UInt64> = []
+
+    init(queue: DispatchQueue) { self.queue = queue }
+    var disks: Set<UInt64> { lock.withLock { published } }
+    func leave(_ identity: UInt64, at slot: UInt64) {
+        lock.withLock { identities[slot] = identity; published.insert(slot) }
+    }
+
+    func forgetDisks() { lock.withLock { published = [] } }
+
+    func registerCallback() throws {}
+    func claimTarget(_ id: UInt64, identity: UInt64) throws -> Bool {
+        lock.withLock {
+            if identity == 0 { return identities[id] == nil }
+            if identities[id] == nil { identities[id] = identity }
+            return identities[id] == identity
+        }
+    }
+    func registerTarget(_ id: UInt64) throws {
+        try lock.withLock {
+            guard identities[id] != nil else { throw DextClientError.ioKit("RegisterTarget", KERN_FAILURE) }
+            published.insert(id)
+        }
+    }
+    func unregisterTarget(_ id: UInt64) throws {
+        lock.withLock {
+            guard !stuck.contains(id) else { return }
+            identities[id] = nil
+            published.remove(id)
+        }
+    }
+    func stats() throws -> ISCSIKitStats { ISCSIKitStats() }
+    func listPending(minAgeMs: UInt64) throws -> [(taskID: UInt64, ageMs: UInt64, seq: UInt64)] { [] }
+    func readEvents(from index: UInt64) throws -> (events: [ISCSIKitEvent], next: UInt64, lost: UInt64) { ([], index, 0) }
+    func dequeueTask(_ taskID: UInt64, seq: UInt64) throws -> (ISCSIKitTaskDescriptor, Data?) {
+        lock.withLock { (tasks[seq]!, Data()) }
+    }
+    func completeTask(_ response: ISCSIKitTaskResponse, dataIn: Data) throws {
+        lock.withLock { outcomes[response.seq] = response }
+    }
+
+    /// READ(10) of one block. Returns its number for `outcome`.
+    func read(_ slot: UInt64) -> UInt64 {
+        var task = ISCSIKitTaskDescriptor()
+        task.targetID = slot
+        task.cdbLength = 10
+        task.direction = UInt8(kISCSIKitRead.rawValue)
+        task.transferLength = 512
+        task.deadlineNs = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) + 20_000_000_000
+        withUnsafeMutableBytes(of: &task.cdb) { $0[0] = 0x28; $0[8] = 1 }
+        let mine = lock.withLock { () -> UInt64 in
+            seq += 1
+            tasks[seq] = task
+            return seq
+        }
+        queue.async { self.onTaskPending?(mine, mine) }
+        return mine
+    }
+    /// Nil until it is answered. True: with the data.
+    func outcome(_ seq: UInt64) -> Bool? { lock.withLock { outcomes[seq].map { $0.outcome == 0 && $0.status == 0 } } }
+}
+
+/// Targets connected and disconnected one by one, as the app asks for it,
+/// against Tests/fake-target on 127.0.0.1.
+final class TargetLifecycleTests: XCTestCase, @unchecked Sendable {
+    private var dir: URL!
+    private var driver: FakeDriver!
+    private var servers: [Process] = []
+    private var pump: SessionPump!  // nobody else keeps it alive
+    private let lock = NSLock()
+    private var busy: [UInt64: String] = [:]
+    private var exits: [Int32] = []
+
+    private var config: URL { dir.appendingPathComponent("targets.json") }
+
+    override func setUpWithError() throws {
+        dir = FileManager.default.temporaryDirectory.appendingPathComponent("l\(getpid())-\(Int.random(in: 0..<100_000))")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        setenv("ISCSIKIT_TRACE_DIR", dir.path, 1)
+    }
+
+    override func tearDown() {
+        lock.withLock { busy = [:] }
+        // Down targets with mounted disks would refuse it.
+        driver?.forgetDisks()
+        if exits.isEmpty { _ = try? Control.send(.init(.stop), to: Control.path(besides: config)) }
+        XCTAssertTrue(pump == nil || wait(20) { lock.withLock { !exits.isEmpty } }, "it did not stop")
+        for server in servers where server.isRunning { server.terminate() }
+        try? FileManager.default.removeItem(at: dir)
+    }
+
+    private func server(port: Int = 0) throws -> Int {
+        let script = URL(fileURLWithPath: #filePath)
+            .appendingPathComponent("../../../../Tests/fake-target/fake_target.py").standardized
+        let process = Process(), log = dir.appendingPathComponent("s\(servers.count)")
+        FileManager.default.createFile(atPath: log.path, contents: nil)
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+        process.arguments = [script.path, "--port", "\(port)"]
+        process.standardOutput = try FileHandle(forWritingTo: log)
+        try process.run()
+        servers.append(process)
+        var found: Int?
+        XCTAssertTrue(wait {
+            found = (try? String(contentsOf: log, encoding: .utf8))?.split(separator: "\n").first?
+                .split(separator: " ").last.flatMap { Int($0) }
+            return found != nil
+        })
+        return try XCTUnwrap(found)
+    }
+
+    private func list(_ targets: [(name: String, port: Int)]) throws {
+        let entries = targets.map { #"{"url":"iscsi://127.0.0.1:\#($0.port)/iqn.test:\#($0.name)/0"}"# }
+        try Data(#"{"targets":[\#(entries.joined(separator: ","))]}"#.utf8).write(to: config)
+    }
+
+    private func start(idle: Bool = false, left: [UInt64: UInt64] = [:]) throws {
+        pump = SessionPump(
+            makeDriver: { [self] queue in
+                driver = FakeDriver(queue: queue)
+                for (slot, identity) in left { driver.leave(identity, at: slot) }
+                return driver
+            },
+            disks: .init(snapshot: { [self] slots in
+                driver.disks.intersection(slots).sorted().map {
+                    .init(target: $0, disk: "disk9\($0)", name: "disk9\($0)s1", id: $0, mountPoint: "/Volumes/T\($0)")
+                }
+            }, prepare: { [self] slots, unreachable in
+                (driver.disks.isEmpty ? nil : unreachable(slots)) ?? lock.withLock { slots.compactMap { busy[$0] }.first }
+            }),
+            exit: { [self] code in lock.withLock { exits.append(code) } })
+        try pump.start(.file(config), idle: idle)
+    }
+
+    private func ask(_ command: Control.Request.Command, _ name: String? = nil) throws -> Control.Reply {
+        try Control.send(.init(command, target: name.map { "iqn.test:\($0)/0" }), to: Control.path(besides: config))
+    }
+    private func target(_ name: String) -> Control.Target? {
+        try? ask(.status).targets.first { $0.key == "iqn.test:\(name)/0" }
+    }
+    private func wait(_ seconds: Double = 10, _ condition: () -> Bool) -> Bool {
+        let end = Date() + seconds
+        while Date() < end {
+            if condition() { return true }
+            usleep(20_000)
+        }
+        return condition()
+    }
+    private func reads(_ slot: UInt64) -> Bool {
+        let task = driver.read(slot)
+        return wait { driver.outcome(task) != nil } && driver.outcome(task) == true
+    }
+
+    func testOneTargetGoesWithoutTheOthers() throws {
+        let port = try server()
+        try list([("a", port), ("b", port)])
+        try start()
+        XCTAssertTrue(wait { target("a")?.state == .connected && target("b")?.state == .connected })
+        XCTAssertEqual(target("b")?.disk, "disk91")
+        XCTAssertEqual(target("b")?.volumes, ["/Volumes/T1"])
+        XCTAssertEqual(target("b")?.writable, false)
+
+        lock.withLock { busy[0] = "a file is open" }
+        _ = try ask(.disconnect, "a")
+        XCTAssertTrue(wait { target("a")?.problem == "a file is open" })
+        XCTAssertEqual(target("a")?.state, .connected)
+        XCTAssertTrue(reads(0), "refused: it goes on working")
+
+        lock.withLock { busy = [:] }
+        _ = try ask(.disconnect, "a")
+        XCTAssertTrue(wait { target("a")?.state == .disconnected })
+        XCTAssertEqual(driver.disks, [1])
+        XCTAssertTrue(reads(1))
+        XCTAssertEqual(driver.read(0), 3)
+        XCTAssertTrue(wait { driver.outcome(3) == false }, "a late task still gets an answer")
+        XCTAssertFalse(try Connections.load(from: Connections.path(besides: config)).wants("iqn.test:a/0"))
+
+        // The list can change meanwhile, and slots do not move with it.
+        try list([("c", port), ("b", port), ("a", port)])
+        _ = try ask(.connect, "a")
+        _ = try ask(.connect, "c")
+        XCTAssertTrue(wait { target("a")?.state == .connected && target("c")?.state == .connected })
+        XCTAssertEqual(target("a")?.disk, "disk90")
+        XCTAssertEqual(target("c")?.disk, "disk92")
+        XCTAssertEqual(try ask(.connect, "zz").error, "that target is not in the list")
+    }
+
+    func testOneThatFailsDoesNotStopTheRestAndComesBack() throws {
+        let port = try server(), other = try server()
+        servers[1].terminate()
+        servers[1].waitUntilExit()
+        try list([("down", other), ("up", port)])
+        try start()
+        XCTAssertTrue(wait { target("up")?.state == .connected && target("down")?.state == .failed })
+        XCTAssertNotNil(target("down")?.problem)
+        XCTAssertEqual(driver.disks, [1])
+        _ = try server(port: other)
+        XCTAssertTrue(wait(20) { target("down")?.state == .connected }, "tried again by itself")
+        XCTAssertTrue(reads(0) && reads(1))
+    }
+
+    func testStatusSaysWhenItIsReconnectingAndAMountedDiskIsNotDropped() throws {
+        let port = try server()
+        try list([("a", port)])
+        try start()
+        XCTAssertTrue(wait { target("a")?.state == .connected })
+        servers[0].terminate()
+        servers[0].waitUntilExit()
+        XCTAssertTrue(wait { target("a")?.state == .reconnecting })
+        _ = try ask(.disconnect, "a")
+        XCTAssertTrue(wait(15) { target("a")?.problem?.contains("does not answer") == true })
+        XCTAssertEqual(driver.disks, [0])
+        let waiting = driver.read(0)
+        _ = try server(port: port)
+        XCTAssertTrue(wait(20) { target("a")?.state == .connected && driver.outcome(waiting) == true })
+    }
+
+    func testIdleConnectsNothingUntilAsked() throws {
+        let port = try server()
+        try list([("a", port), ("b", port)])
+        try start(idle: true)
+        XCTAssertEqual(target("a")?.state, .disconnected)
+        _ = try ask(.connect, "b")
+        XCTAssertTrue(wait { target("b")?.state == .connected })
+        XCTAssertEqual(target("a")?.state, .disconnected)
+        XCTAssertEqual(driver.disks, [1])
+    }
+
+    func testWhatTheUserDisconnectedStaysSoAtTheNextStart() throws {
+        let port = try server()
+        try list([("a", port), ("b", port)])
+        var record = Connections()
+        record.move("iqn.test:a/0", to: 5)
+        record.targets["iqn.test:a/0"]?.wanted = false
+        try record.save(to: Connections.path(besides: config))
+        try start()
+        XCTAssertTrue(wait { target("b")?.state == .connected })
+        XCTAssertEqual(target("a")?.state, .disconnected)
+        _ = try ask(.connect)
+        XCTAssertTrue(wait { target("a")?.state == .connected })
+        XCTAssertEqual(target("a")?.disk, "disk95")
+    }
+
+    /// The daemon was killed: its disks are still there, perhaps mounted.
+    func testDisksOfAKilledDaemonGoOnInTheirSlot() throws {
+        let port = try server()
+        try list([("a", port), ("b", port)])
+        var known = KnownDisks()
+        _ = known.recognize(try identity("a", port), at: "iqn.test:a/0")
+        try known.save(to: KnownDisks.path(besides: config))
+        servers[0].terminate()
+        servers[0].waitUntilExit()
+        // No record of slots, the target down, and one disk that is nobody's.
+        try start(idle: true, left: [3: try XCTUnwrap(known.disks["iqn.test:a/0"]).identity, 7: 99])
+        XCTAssertEqual(driver.disks, [3, 7], "in use, so it stays")
+        XCTAssertEqual(target("a")?.state, .reconnecting)
+        let waiting = driver.read(3)
+        usleep(300_000)
+        XCTAssertNil(driver.outcome(waiting), "its I/O waits for the login")
+        _ = try server(port: port)
+        XCTAssertTrue(wait(20) { driver.outcome(waiting) == true })
+        XCTAssertEqual(target("a")?.state, .connected)
+        _ = try ask(.connect, "b")
+        XCTAssertTrue(wait { target("b")?.state == .connected })
+        XCTAssertEqual(driver.disks, [1, 3, 7])
+    }
+
+    func testStopRefusesWithDisksInUseAndSaysWhy() throws {
+        let port = try server()
+        try list([("a", port)])
+        try start()
+        XCTAssertTrue(wait { target("a")?.state == .connected })
+        lock.withLock { busy[0] = "a file is open" }
+        _ = try ask(.stop)
+        XCTAssertTrue(wait { (try? ask(.status))?.error == "a file is open" })
+        XCTAssertTrue(reads(0))
+        lock.withLock { busy = [:] }
+        _ = try ask(.stop)
+        XCTAssertTrue(wait { lock.withLock { exits } == [0] })
+        XCTAssertEqual(driver.disks, [])
+        XCTAssertThrowsError(try ask(.status))
+    }
+
+    private func identity(_ name: String, _ port: Int) throws -> UInt64 {
+        let initiator = try Initiator()
+        let url = try initiator.parseURL("iscsi://127.0.0.1:\(port)/iqn.test:\(name)/0")
+        try initiator.connect(to: url)
+        defer { initiator.disconnect() }
+        return try initiator.identity(of: url, capacity: try initiator.readCapacity(lun: 0))
+    }
+}

@@ -26,7 +26,9 @@ final class LiveSessionTests: XCTestCase, @unchecked Sendable {
         let pipe = Pipe()
         target.standardOutput = pipe
         pipe.fileHandleForReading.readabilityHandler = { [weak self] handle in
-            let text = String(decoding: handle.availableData, as: UTF8.self)
+            let data = handle.availableData
+            if data.isEmpty { return handle.readabilityHandler = nil }  // at the end it would be called forever
+            let text = String(decoding: data, as: UTF8.self)
             self?.lock.withLock { self?.log += text.split(separator: "\n").map(String.init) }
         }
         try target.run()

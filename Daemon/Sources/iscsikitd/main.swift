@@ -14,7 +14,8 @@ import ISCSIKitCore
 //   iscsikitd bench <iscsi-url> [--mib N] [--write --lba START]
 //                                                    (sequential throughput, no dext)
 //   iscsikitd serve <iscsi-url> [<iscsi-url>...]     (needs the dext installed)
-//   iscsikitd serve --config [path]                  (target list from JSON, for launchd)
+//   iscsikitd serve --config [path] [--idle]         (target list from JSON, for launchd)
+//   iscsikitd status|stop|connect|disconnect ...     (asks the running daemon)
 //
 // iscsi-url: iscsi://[user[%pass]@]host[:port]/target-iqn/lun
 // CHAP credentials travel inside the URL (or LIBISCSI_CHAP_USERNAME /
@@ -31,7 +32,7 @@ func fail(_ message: String) -> Never {
 setvbuf(stdout, nil, _IOLBF, 0)
 
 let arguments = CommandLine.arguments
-guard arguments.count >= 3 || arguments.last == "retire-driver" else {
+guard arguments.count >= 3 || ["retire-driver", "status", "stop"].contains(arguments.last) else {
     fail("""
     usage:
       iscsikitd discover <portal>
@@ -41,7 +42,10 @@ guard arguments.count >= 3 || arguments.last == "retire-driver" else {
       iscsikitd bench <iscsi-url> [--mib N] [--write --lba START]   (transport-level throughput)
       iscsikitd serve <iscsi-url> [<iscsi-url>...]
       iscsikitd retire-driver           (stop an outdated driver; refused while it has disks)
-      iscsikitd serve --config [path]   (default: ~/Library/Application Support/iSCSIKit/targets.json)
+      iscsikitd serve --config [path] [--idle]   (default: ~/Library/Application Support/iSCSIKit/targets.json;
+                                                  idle: connect nothing until asked)
+      iscsikitd status|stop [--config path]      (of the running daemon)
+      iscsikitd connect|disconnect <iqn/lun>|--all [--config path]
 
     iscsi-url: iscsi://[user[%pass]@]host[:port]/target-iqn/lun
     mutual CHAP: LIBISCSI_CHAP_TARGET_USERNAME / LIBISCSI_CHAP_TARGET_PASSWORD
@@ -235,24 +239,32 @@ do {
     case "retire-driver":
         try DextClient(queue: .main, anyVersion: true).retire()
     case "serve":
-        let entries: [DaemonConfig.TargetEntry]
-        var allowWrites = false
-        var disks: URL?
-        var traceTasks = false
         if arguments[2] == "--config" {
-            let path = arguments.count > 3
-                ? URL(fileURLWithPath: arguments[3])
-                : DaemonConfig.defaultPath
-            let config = try DaemonConfig.load(from: path)
-            entries = config.targets
-            allowWrites = config.allowWrites ?? false
-            disks = KnownDisks.path(besides: path)
-            traceTasks = config.traceTasks ?? false
-            guard !entries.isEmpty else { fail("no targets in \(path.path)") }
+            let rest = arguments[3...].filter { $0 != "--idle" }
+            let path = rest.first.map { URL(fileURLWithPath: $0) } ?? DaemonConfig.defaultPath
+            try SessionPump().run(.file(path), idle: arguments.contains("--idle"))
         } else {
-            entries = arguments[2...].map { DaemonConfig.TargetEntry(url: $0) }
+            try SessionPump().run(.list(arguments[2...].map { DaemonConfig.TargetEntry(url: $0) }))
         }
-        try SessionPump().run(entries: entries, allowWrites: allowWrites, traceTasks: traceTasks, knownDisks: disks)
+    case "status", "connect", "disconnect", "stop":
+        // Of the daemon that serves the default target list, or the one given.
+        var rest = Array(arguments[2...])
+        var path = DaemonConfig.defaultPath
+        if let index = rest.firstIndex(of: "--config"), index + 1 < rest.count {
+            path = URL(fileURLWithPath: rest[index + 1])
+            rest.removeSubrange(index...index + 1)
+        }
+        let command = Control.Request.Command(rawValue: arguments[1])!
+        guard command != .connect && command != .disconnect || rest.count == 1 else {
+            fail("which target? Give its IQN and LUN as iqn/lun, or --all")
+        }
+        let reply = try Control.send(.init(command, target: rest.first == "--all" ? nil : rest.first),
+                                     to: Control.path(besides: path))
+        for target in reply.targets {
+            print(([target.key, target.state.rawValue, target.writable ? "writable" : nil, target.disk]
+                   + target.volumes + [target.problem]).compactMap { $0 }.joined(separator: "\t"))
+        }
+        if let error = reply.error { fail(error) }
     default:
         fail("unknown command: \(arguments[1])")
     }
