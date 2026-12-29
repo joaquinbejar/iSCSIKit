@@ -87,6 +87,7 @@ public final class SessionWorker: @unchecked Sendable {
     private let now: () -> UInt64
     private let report: Report
     private let log: (String) -> Void
+    private let onChange: (_ connected: Bool) -> Void
 
     private var transport: SCSITransport?
     private var generation = 0
@@ -107,11 +108,13 @@ public final class SessionWorker: @unchecked Sendable {
                 runLater: @escaping (@escaping @Sendable () -> Void) -> Void,
                 now: @escaping () -> UInt64,
                 log: @escaping (String) -> Void = { _ in },
+                onChange: @escaping (_ connected: Bool) -> Void = { _ in },
                 report: @escaping Report) {
         self.makeTransport = makeTransport
         self.runLater = runLater
         self.now = now
         self.log = log
+        self.onChange = onChange
         self.report = report
     }
 
@@ -131,7 +134,7 @@ public final class SessionWorker: @unchecked Sendable {
         return false
     }
 
-    /// First login; an error here is the caller's to handle.
+    /// First login. After an error `tick` tries again, unless the caller stops it.
     public func start() throws {
         try connect()
     }
@@ -152,6 +155,7 @@ public final class SessionWorker: @unchecked Sendable {
     public func reset(_ reason: String) {
         guard !recoveryScheduled, !stopped else { return }
         recoveryScheduled = true
+        onChange(false)
         log("session lost: \(reason)")
         runLater { [weak self] in self?.recover(reason) }
     }
@@ -213,6 +217,7 @@ public final class SessionWorker: @unchecked Sendable {
         }
         transport = fresh
         peerAsked = true
+        onChange(true)
     }
 
     private func send(_ command: SCSICommand) {

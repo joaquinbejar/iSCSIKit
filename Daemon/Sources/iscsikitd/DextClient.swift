@@ -30,9 +30,23 @@ extension Error {
     }
 }
 
+/// What the daemon needs from the driver. The tests have another one.
+protocol TargetDriver: AnyObject {
+    var onTaskPending: ((_ taskID: UInt64, _ seq: UInt64) -> Void)? { get set }
+    func registerCallback() throws
+    func claimTarget(_ targetID: UInt64, identity: UInt64) throws -> Bool
+    func registerTarget(_ targetID: UInt64) throws
+    func unregisterTarget(_ targetID: UInt64) throws
+    func stats() throws -> ISCSIKitStats
+    func dequeueTask(_ taskID: UInt64, seq: UInt64) throws -> (ISCSIKitTaskDescriptor, Data?)
+    func listPending(minAgeMs: UInt64) throws -> [(taskID: UInt64, ageMs: UInt64, seq: UInt64)]
+    func readEvents(from index: UInt64) throws -> (events: [ISCSIKitEvent], next: UInt64, lost: UInt64)
+    func completeTask(_ response: ISCSIKitTaskResponse, dataIn: Data) throws
+}
+
 /// IOKit connection to the dext's user client. Calls may come from any thread;
 /// the async "task pending" callback fires on `queue`.
-final class DextClient: @unchecked Sendable {
+final class DextClient: TargetDriver, @unchecked Sendable {
     private var connection: io_connect_t = 0
     private var notifyPort: IONotificationPortRef?
     private let queue: DispatchQueue

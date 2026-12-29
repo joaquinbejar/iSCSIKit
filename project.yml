@@ -51,6 +51,7 @@ targets:
           - "LaunchAgents/*"
       - path: Daemon/Sources/ISCSIKitCore/TargetSecrets.swift
       - path: Daemon/Sources/ISCSIKitCore/KnownDisks.swift
+      - path: Daemon/Sources/ISCSIKitCore/Control.swift
       - path: App/AppIcon.icns
         buildPhase: resources
       - path: App/LaunchAgents/com.taunais.iscsikit.daemon.plist

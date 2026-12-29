@@ -55,7 +55,12 @@ public final class Initiator {
     }
 
     private func lastError() -> ISCSIError {
-        .libiscsi(iscsi_get_error(context).map { String(cString: $0) } ?? "unknown libiscsi error")
+        let text = iscsi_get_error(context).map { String(cString: $0) } ?? "unknown libiscsi error"
+        // What libiscsi says when nobody takes the connection.
+        guard !text.contains("Can not reconnect right now") else {
+            return .libiscsi("the target does not accept the connection: is it on, and are the address and port right?")
+        }
+        return .libiscsi(text)
     }
 
     private func check(_ result: Int32) throws {

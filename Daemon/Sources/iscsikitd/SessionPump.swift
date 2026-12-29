@@ -28,6 +28,7 @@ final class SessionPump: @unchecked Sendable {
         var timer: DispatchSourceTimer?
         var identity: UInt64 = 0  // of the LUN found at the first login
         var allowWrites: Bool     // set before any task is served
+        var online = false        // under the pump's lock
 
         init(targetID: UInt64, url: Initiator.TargetURL, allowWrites: Bool) {
             self.allowWrites = allowWrites
@@ -46,9 +47,38 @@ final class SessionPump: @unchecked Sendable {
     private let stopQueue = DispatchQueue(label: "com.taunais.iscsikit.stop")
     private var trace: TraceLog!
     // Set once in run(), before anything else is started.
-    private var dext: DextClient!
-    private var sessions: [UInt64: Session] = [:]
+    private var driver: TargetDriver!
+    private var source = Source.list([])
     private var traceTasks = false
+    private var writesSupported = false
+    private var control: Control.Server?
+
+    /// A configured target, connected or not.
+    private struct Link {
+        var entry: DaemonConfig.TargetEntry
+        var allowWrites: Bool
+        var state = Control.State.disconnected
+        var problem: String?
+        /// Kept connected: tried again after a failure.
+        var active = false
+        var failures = 0
+        var nextTry: UInt64 = 0
+        var slot: UInt64?
+    }
+
+    // Everything here is under `lock`, never held while waiting for anything.
+    private let lock = NSLock()
+    private var sessions: [UInt64: Session] = [:]
+    private var links: [String: Link] = [:]
+    private var connections = Connections()
+    private var blockedSlots: Set<UInt64> = []  // with a disk nobody could remove
+    private var operations = 0                  // connecting or disconnecting now
+    private var stopping = false
+    private var stopProblem: String?
+
+    /// Connecting and disconnecting block for a while: each on its own thread.
+    private let workQueue = DispatchQueue(label: "com.taunais.iscsikit.work", attributes: .concurrent)
+    private let filesQueue = DispatchQueue(label: "com.taunais.iscsikit.files")
 
     private var timers: [DispatchSourceTimer] = []
     private var dextEventIndex: UInt64 = 0  // traceQueue
@@ -56,83 +86,106 @@ final class SessionPump: @unchecked Sendable {
     private var reported = ISCSIKitStats()  // statsQueue
     private var recoveredTasks = 0          // dextQueue
     private var acceptingTasks = true       // dextQueue
-    private var stopping = false            // stopQueue
     private var powerNotifier: io_object_t = 0
     private var powerRootPort: io_connect_t = 0
 
+    /// The tests use others.
+    struct Disks {
+        var snapshot: (_ targets: Set<UInt64>) throws -> [VolumeShutdown.Media] = MountedDisk.snapshot
+        var prepare: (_ targets: Set<UInt64>, _ unreachable: (Set<UInt64>) -> String?) -> String? = MountedDisk.prepare
+    }
+    private let makeDriver: (DispatchQueue) throws -> TargetDriver
+    private let disks: Disks
+    private let exit: (Int32) -> Void
+
+    init(makeDriver: @escaping (DispatchQueue) throws -> TargetDriver = { try DextClient(queue: $0) },
+         disks: Disks = Disks(), exit: @escaping (Int32) -> Void = { _exit($0) }) {
+        self.makeDriver = makeDriver
+        self.disks = disks
+        self.exit = exit
+    }
+
     static func milliseconds() -> UInt64 { TraceLog.now() / 1_000_000 }
 
-    /// Serves every entry as targets 0..n-1 until a signal arrives.
-    func run(entries: [DaemonConfig.TargetEntry], allowWrites: Bool = false,
-             traceTasks: Bool = false, knownDisks: URL? = nil) throws -> Never {
+    enum Source {
+        /// A list the app edits, read again at each connection. The daemon keeps
+        /// its own files beside it.
+        case file(URL)
+        case list([DaemonConfig.TargetEntry])
+
+        var file: URL? {
+            guard case .file(let path) = self else { return nil }
+            return path
+        }
+    }
+
+    /// Serves until a signal arrives or the app asks to stop. `idle`: connects
+    /// nothing by itself, except the disks an earlier daemon left behind.
+    func run(_ source: Source, idle: Bool = false) throws -> Never {
+        try start(source, idle: idle) {
+            installSignalHandlers()
+            registerForPowerNotifications()
+        }
+        dispatchMain()
+    }
+
+    /// `ready`: the driver is ours, and nothing is connected yet.
+    func start(_ source: Source, idle: Bool = false, ready: () -> Void = {}) throws {
         // libiscsi writes to the socket without asking for no signal: a reset
         // connection would kill the daemon, and with it every other disk.
         signal(SIGPIPE, SIG_IGN)
+        self.source = source
         // No setting overrides this: the payload would reach the LUN as zeros.
-        let supported = ReadOnlyPolicy.writesSupported()
-        self.traceTasks = traceTasks
+        writesSupported = ReadOnlyPolicy.writesSupported()
+        traceTasks = try readList().trace
         trace = TraceLog(full: traceTasks)
-        guard entries.count <= Int(ISCSIKIT_MAX_TARGETS) else {
-            throw ISCSIError.libiscsi("at most \(ISCSIKIT_MAX_TARGETS) targets")
-        }
-        if !supported, entries.contains(where: { $0.allowWrites ?? allowWrites }) {
-            say("WARNING: allowWrites is ignored: writing needs macOS 27.3 or later. Targets are read only")
-        }
 
         // The driver first: it accepts one daemon at a time, and logging in
         // would take the sessions away from the one already running.
-        dext = try DextClient(queue: dextQueue)
-        let parser = try Initiator()
-        for (index, entry) in entries.enumerated() {
-            sessions[UInt64(index)] = Session(
-                targetID: UInt64(index), url: try entry.resolve(parser),
-                allowWrites: supported && (entry.allowWrites ?? allowWrites))
-        }
-        let identities = sessions.values.map(\.url.identity)
-        guard Set(identities).count == identities.count else {
-            throw ISCSIError.libiscsi("the same LUN is listed twice")
-        }
-        let ordered = sessions.values.sorted { $0.targetID < $1.targetID }
-        for session in ordered {
-            try session.queue.sync { try identify(session) }
-        }
-        if let knownDisks { try checkKnownDisks(ordered, at: knownDisks) }
-        for session in ordered {
-            if session.allowWrites {
-                say("WARNING: target \(session.targetID) is writable: medium-modifying commands will reach it")
+        driver = try makeDriver(dextQueue)
+        let order = try refreshLinks()
+        if let file = source.file {
+            do { connections = try Connections.load(from: Connections.path(besides: file)) } catch {
+                logError("the record of connections cannot be read, starting a new one: \(error)")
             }
-            try session.queue.sync { try start(session) }
         }
-        try claimTargets()
+        for key in order.prefix(Int(ISCSIKIT_MAX_TARGETS)) where connections.targets[key] == nil {
+            _ = connections.slot(for: key, of: UInt64(ISCSIKIT_MAX_TARGETS), unavailable: [])
+        }
+        try takeOverDisks()
+        saveConnections()
 
         say("task trace: \(trace.path)")
         // What the driver's ring still has of earlier daemons goes before the
         // mark, so that any loss after it is a loss of this run.
         _ = traceQueue.sync { drainTrace() }
         trace.note("daemon started")
-        dext.onTaskPending = { [weak self] taskID, seq in
+        driver.onTaskPending = { [weak self] taskID, seq in
             self?.trace.routine("Callback", seq: seq, task: taskID)
             self?.takeTask(taskID, seq: seq)
         }
-        try dext.registerCallback()
+        try driver.registerCallback()
         // Safety net for lost notifications.
         every(1000, on: dextQueue) { [weak self] in self?.sweepPending() }
         // The dext's ring holds ISCSIKIT_EVENT_RING events, about 6 per task.
         every(100, on: traceQueue) { [weak self] in _ = self?.drainTrace() }
         every(250, on: traceFileQueue) { [weak self] in self?.trace.flush() }
         every(5000, on: statsQueue) { [weak self] in self?.reportStats() }
+        ready()
 
-        // A signal during registration must not let shutdown snapshot a
-        // partial set of devices, then race the remaining registrations.
-        try stopQueue.sync {
-            installSignalHandlers()
-            registerForPowerNotifications()
-            for targetID in sessions.keys.sorted() {
-                try dext.registerTarget(targetID)
+        if let file = source.file {
+            do {
+                control = try Control.Server(at: Control.path(besides: file)) { [weak self] in
+                    self?.handle($0) ?? Control.Reply(error: "stopping")
+                }
+            } catch {
+                logError("the app cannot control this daemon: \(error)")
             }
         }
-        say("\(sessions.count) target(s) registered: LUNs should appear as disks")
-        dispatchMain()
+        if !idle {
+            for key in order where lock.withLock({ connections.wants(key) }) { connect(key) }
+        }
+        every(1000, on: workQueue) { [weak self] in self?.retryFailed() }
     }
 
     private func every(_ ms: Int, on queue: DispatchQueue, _ body: @escaping () -> Void) {
@@ -141,25 +194,6 @@ final class SessionPump: @unchecked Sendable {
         timer.setEventHandler(handler: body)
         timer.resume()
         timers.append(timer)
-    }
-
-    /// Targets outlive the daemon. Before any task is served, removes those an
-    /// earlier one left under our ids that are not the same LUN: their I/O must
-    /// never reach another disk.
-    private func claimTargets() throws {
-        for targetID in 0..<UInt64(ISCSIKIT_MAX_TARGETS) {
-            let identity = sessions[targetID]?.identity ?? 0
-            if try dext.claimTarget(targetID, identity: identity) { continue }
-            let previous = try MountedDisk.snapshot(targets: [targetID])
-            guard !previous.contains(where: { $0.mountPoint != nil || $0.openLeaf }) else {
-                throw ISCSIError.libiscsi("target \(targetID) still has media in use by an earlier configuration")
-            }
-            say("target \(targetID): removing the disk of an earlier configuration")
-            try dext.unregisterTarget(targetID)
-            guard waitUntil(seconds: 15, { try self.dext.claimTarget(targetID, identity: identity) }) else {
-                throw ISCSIError.libiscsi("target \(targetID) is still in use by another LUN")
-            }
-        }
     }
 
     private func waitUntil(seconds: Double, _ condition: () throws -> Bool) -> Bool {
@@ -187,21 +221,9 @@ final class SessionPump: @unchecked Sendable {
         try probe.login()
     }
 
-    /// A LUN that is not the one we knew at that address is served read only.
-    private func checkKnownDisks(_ sessions: [Session], at path: URL) throws {
-        let before = try KnownDisks.load(from: path)
-        var known = before
-        for session in sessions {
-            let key = KnownDisks.key(target: session.url.target, lun: session.url.lun)
-            guard !known.recognize(session.identity, at: key) else { continue }
-            session.allowWrites = false
-            logError("target \(session.targetID): not the disk seen here before, or its size changed; "
-                     + "read only until you confirm it in the app")
-        }
-        if known != before { try known.save(to: path) }
-    }
-
-    private func start(_ session: Session) throws {
+    /// Makes the worker of a session whose identity is known. Its first login is
+    /// still to come.
+    private func prepare(_ session: Session) {
         let targetID = session.targetID
         let allowWrites = session.allowWrites
         session.worker = SessionWorker(
@@ -212,7 +234,7 @@ final class SessionPump: @unchecked Sendable {
                     // The kernel still believes in the first one.
                     guard try initiator.identity(of: session.url, capacity: capacity) == session.identity else {
                         throw ISCSIError.libiscsi("this is not the same LUN, or its size changed; "
-                                                  + "restart the daemon")
+                                                  + "disconnect it and connect it again")
                     }
                 }
             },
@@ -222,8 +244,11 @@ final class SessionPump: @unchecked Sendable {
                 logError("target \(targetID): \(text)")
                 self?.trace.note("target \(targetID): \(text)")
             },
+            onChange: { [weak self, weak session] online in
+                guard let self, let session else { return }
+                self.lock.withLock { session.online = online }
+            },
             report: { [weak self] in self?.report($0, $1) })
-        try session.worker.start()
         let timer = DispatchSource.makeTimerSource(queue: session.queue)
         timer.schedule(deadline: .now() + 1, repeating: 1)
         timer.setEventHandler { [weak session] in session?.worker.tick() }
@@ -231,17 +256,364 @@ final class SessionPump: @unchecked Sendable {
         session.timer = timer
     }
 
+    // MARK: - The target list
+
+    private func readList() throws -> (entries: [DaemonConfig.TargetEntry], allowWrites: Bool, trace: Bool) {
+        switch source {
+        case .list(let entries): return (entries, false, false)
+        case .file(let path):
+            let config = try DaemonConfig.load(from: path)
+            return (config.targets, config.allowWrites ?? false, config.traceTasks ?? false)
+        }
+    }
+
+    /// Brings the links up to date with the list and returns their keys in order.
+    /// A target in use keeps what it was connected with.
+    @discardableResult private func refreshLinks() throws -> [String] {
+        let list = try readList()
+        let parser = try Initiator()
+        var order: [String] = []
+        var found: [String: DaemonConfig.TargetEntry] = [:]
+        for entry in list.entries {
+            guard let url = try? parser.parseURL(entry.url) else {
+                logError("a target is ignored: its address is not valid")
+                continue
+            }
+            let key = KnownDisks.key(target: url.target, lun: url.lun)
+            guard found[key] == nil else {
+                logError("\(key) is listed twice: only the first entry counts")
+                continue
+            }
+            found[key] = entry
+            order.append(key)
+        }
+        lock.withLock {
+            for (key, link) in links where found[key] == nil && [.disconnected, .failed].contains(link.state) {
+                links[key] = nil
+            }
+            for (key, entry) in found {
+                let writes = entry.allowWrites ?? list.allowWrites
+                if links[key] == nil {
+                    links[key] = Link(entry: entry, allowWrites: writes)
+                } else if [.disconnected, .failed].contains(links[key]!.state) {
+                    links[key]!.entry = entry
+                    links[key]!.allowWrites = writes
+                }
+            }
+        }
+        return order
+    }
+
+    private func slotsInUse() -> [UInt64] { lock.withLock { sessions.keys.sorted() } }
+
+    private func saveConnections() {
+        guard let file = source.file else { return }
+        // On one queue, each writes the latest: the last one is never older.
+        filesQueue.sync {
+            do { try lock.withLock { connections }.save(to: Connections.path(besides: file)) } catch {
+                logError("the record of connections could not be saved: \(error)")
+            }
+        }
+    }
+
+    // MARK: - Requests from the app
+
+    private func handle(_ request: Control.Request) -> Control.Reply {
+        var error: String?
+        if request.command != .status { lock.withLock { stopProblem = nil } }
+        switch request.command {
+        case .status: break
+        case .stop: stopQueue.async { [self] in shutDown() }
+        case .connect, .disconnect:
+            do {
+                let order = try request.command == .connect ? refreshLinks() : lock.withLock { links.keys.sorted() }
+                let keys = request.target.map { [$0] } ?? order
+                for key in keys {
+                    guard lock.withLock({ links[key] != nil }) else {
+                        error = "that target is not in the list"
+                        continue
+                    }
+                    request.command == .connect ? connect(key) : disconnect(key)
+                }
+            } catch let failure {
+                error = "the target list cannot be read: \(failure)"
+            }
+        }
+        return status(error: error)
+    }
+
+    private func status(error: String?) -> Control.Reply {
+        let media = (try? disks.snapshot(Set(slotsInUse()))) ?? []
+        return lock.withLock {
+            let targets = links.keys.sorted().map { key -> Control.Target in
+                let link = links[key]!
+                var target = Control.Target(key: key, state: link.state, problem: link.problem)
+                guard let slot = link.slot, let session = sessions[slot] else { return target }
+                if link.state == .connected, !session.online { target.state = .reconnecting }
+                target.writable = session.allowWrites
+                let mine = media.filter { $0.target == slot }
+                target.disk = mine.first?.disk
+                target.volumes = mine.compactMap(\.mountPoint)
+                return target
+            }
+            return Control.Reply(targets: targets, error: error ?? stopProblem)
+        }
+    }
+
+    // MARK: - Connecting and disconnecting one target
+
+    /// Starts `body` on its own thread if the target is in one of `states`.
+    private func begin(_ key: String, from states: Set<Control.State>, to state: Control.State,
+                       _ body: @escaping @Sendable (Link) -> Void) {
+        let link: Link? = lock.withLock {
+            guard !stopping, let link = links[key], states.contains(link.state) else { return nil }
+            operations += 1
+            links[key]!.state = state
+            links[key]!.problem = nil
+            return links[key]
+        }
+        guard let link else { return }
+        workQueue.async { [self] in
+            body(link)
+            lock.withLock { operations -= 1 }
+        }
+    }
+
+    private func connect(_ key: String) {
+        lock.withLock {
+            links[key]?.active = true
+            links[key]?.failures = 0
+            connections.targets[key]?.wanted = true
+        }
+        open(key)
+    }
+
+    private func open(_ key: String) {
+        begin(key, from: [.disconnected, .failed], to: .connecting) { [self] link in
+            do {
+                let slot = try reserveSlot(key)
+                saveConnections()
+                let session = Session(targetID: slot, url: try link.entry.resolve(try Initiator()),
+                                      allowWrites: writesSupported && link.allowWrites)
+                if link.allowWrites, !writesSupported {
+                    say("WARNING: allowWrites is ignored: writing needs macOS 27.3 or later. Targets are read only")
+                }
+                try session.queue.sync { try identify(session) }
+                try checkKnownDisk(session, key)
+                for other in lock.withLock({ blockedSlots }) where try driver.claimTarget(other, identity: session.identity) {
+                    throw ISCSIError.libiscsi("its disk is still in use from an earlier connection. "
+                                              + "Eject it and restart the daemon")
+                }
+                try claim(slot, identity: session.identity)
+                try serve(session, key)
+                say("target \(slot) registered: its LUN should appear as a disk")
+            } catch {
+                logError("\(key): \(error)")
+                lock.withLock {
+                    guard var link = links[key] else { return }
+                    link.state = .failed
+                    link.problem = "\(error)"
+                    link.failures += 1
+                    link.nextTry = Self.milliseconds() + min(300_000, 5000 << UInt64(min(link.failures, 6)))
+                    links[key] = link
+                }
+            }
+        }
+    }
+
+    private func reserveSlot(_ key: String) throws -> UInt64 {
+        try lock.withLock {
+            let others = links.filter { $0.key != key && ![.disconnected, .failed].contains($0.value.state) }
+            let used = blockedSlots.union(others.values.compactMap(\.slot)).union(sessions.keys)
+            guard let slot = connections.slot(for: key, of: UInt64(ISCSIKIT_MAX_TARGETS), unavailable: used) else {
+                throw ISCSIError.libiscsi("at most \(ISCSIKIT_MAX_TARGETS) targets can be connected at once")
+            }
+            links[key]?.slot = slot
+            return slot
+        }
+    }
+
+    /// First login and disk. On failure nothing is left behind.
+    private func serve(_ session: Session, _ key: String) throws {
+        let slot = session.targetID
+        warnIfWritable(session)
+        do {
+            try session.queue.sync {
+                prepare(session)
+                try session.worker.start()
+            }
+            lock.withLock { sessions[slot] = session }
+            try driver.registerTarget(slot)
+            lock.withLock { links[key]?.state = .connected }
+        } catch {
+            session.queue.sync {
+                session.timer?.cancel()
+                session.worker.stop()
+            }
+            lock.withLock { sessions[slot] = nil }
+            // One left by an earlier daemon stays, for the next attempt.
+            if let media = try? disks.snapshot([slot]), media.isEmpty {
+                try? driver.unregisterTarget(slot)
+            }
+            throw error
+        }
+    }
+
+    private func warnIfWritable(_ session: Session) {
+        guard session.allowWrites else { return }
+        say("WARNING: target \(session.targetID) is writable: medium-modifying commands will reach it")
+    }
+
+    private func disconnect(_ key: String) {
+        let idle = lock.withLock { () -> Bool in
+            guard let state = links[key]?.state, [.failed, .disconnected].contains(state) else { return false }
+            links[key]!.active = false
+            links[key]!.state = .disconnected
+            links[key]!.problem = nil
+            connections.targets[key]?.wanted = false
+            return true
+        }
+        if idle { return saveConnections() }
+        begin(key, from: [.connected], to: .disconnecting) { [self] link in
+            let problem = close(link)
+            lock.withLock {
+                links[key]?.problem = problem
+                links[key]?.state = problem == nil ? .disconnected : .connected
+                guard problem == nil else { return }
+                links[key]?.active = false
+                connections.targets[key]?.wanted = false
+            }
+            if let problem { logError("\(key): not disconnected: \(problem)") } else {
+                saveConnections()
+                say("\(key): disconnected")
+            }
+        }
+    }
+
+    /// Nil once the disk is gone. The other targets go on meanwhile.
+    private func close(_ link: Link) -> String? {
+        guard let slot = link.slot, let session = lock.withLock({ sessions[slot] }) else { return nil }
+        if let reason = disks.prepare([slot], silentTarget) { return reason }
+        // With the volumes unmounted only the kernel's polling is left. A login
+        // in progress ends by its own time limits.
+        guard BoundedClose.run([Self.closing(session)], within: 60) else {
+            return "its session did not close in time. Try again"
+        }
+        do { try driver.unregisterTarget(slot) } catch { return "\(error)" }
+        // Longer than the driver itself waits for the target's tasks (30 s).
+        guard waitUntil(seconds: 35, { try self.driver.claimTarget(slot, identity: 0) }) else {
+            return "macOS did not let go of the disk. Try again, or restart the Mac"
+        }
+        lock.withLock { sessions[slot] = nil }
+        return nil
+    }
+
+    private func retryFailed() {
+        let now = Self.milliseconds()
+        let due = lock.withLock {
+            links.filter { $0.value.active && $0.value.state == .failed && $0.value.nextTry <= now }.map(\.key)
+        }
+        guard !due.isEmpty else { return }
+        // The list may have been corrected, or the target removed from it.
+        do { try refreshLinks() } catch { return logError("the target list cannot be read: \(error)") }
+        for key in due { open(key) }
+    }
+
+    // MARK: - Disks of an earlier daemon
+
+    /// Disks outlive the daemon. Runs before any task is served. The ones whose
+    /// LUN is known go on under the same slot, and their I/O waits for the login;
+    /// others are removed: their I/O must never reach another disk.
+    private func takeOverDisks() throws {
+        var known = KnownDisks()
+        if let file = source.file { known = try KnownDisks.load(from: KnownDisks.path(besides: file)) }
+        for slot in 0..<UInt64(ISCSIKIT_MAX_TARGETS) where try !driver.claimTarget(slot, identity: 0) {
+            // The driver says which LUN it was; the record of slots could be lost.
+            let owner = try known.disks.first {
+                try links[$0.key] != nil && driver.claimTarget(slot, identity: $0.value.replacement ?? $0.value.identity)
+            }
+            do {
+                if let (key, disk) = owner {
+                    connections.move(key, to: slot)
+                    try resume(key, slot: slot, disk)
+                } else {
+                    try removeDisk(slot)
+                }
+            } catch {
+                logError("target \(slot): the disk of an earlier daemon stays: \(error)")
+                if owner == nil { blockedSlots.insert(slot) }  // otherwise `open` takes it over
+            }
+        }
+    }
+
+    private func resume(_ key: String, slot: UInt64, _ disk: KnownDisks.Disk) throws {
+        let link = links[key]!
+        let session = Session(targetID: slot, url: try link.entry.resolve(try Initiator()),
+                              allowWrites: writesSupported && link.allowWrites && disk.replacement == nil)
+        session.identity = disk.replacement ?? disk.identity
+        warnIfWritable(session)
+        lock.withLock {
+            sessions[slot] = session
+            links[key]!.slot = slot
+            links[key]!.active = true
+            links[key]!.state = .connected
+        }
+        session.queue.async { [self] in
+            prepare(session)
+            do { try session.worker.start() } catch { logError("target \(slot): \(error); trying again") }
+        }
+        try driver.registerTarget(slot)
+        say("target \(slot) registered again: \(session.url.description)")
+    }
+
+    private func removeDisk(_ slot: UInt64) throws {
+        let media = try disks.snapshot([slot])
+        guard !media.contains(where: { $0.mountPoint != nil || $0.openLeaf }) else {
+            throw ISCSIError.libiscsi("it is in use")
+        }
+        say("target \(slot): removing the disk of an earlier configuration")
+        try driver.unregisterTarget(slot)
+        guard waitUntil(seconds: 15, { try self.driver.claimTarget(slot, identity: 0) }) else {
+            throw ISCSIError.libiscsi("macOS did not let go of it")
+        }
+    }
+
+    private func claim(_ slot: UInt64, identity: UInt64) throws {
+        if try driver.claimTarget(slot, identity: identity) { return }
+        try removeDisk(slot)
+        guard try driver.claimTarget(slot, identity: identity) else {
+            throw ISCSIError.libiscsi("target \(slot) is still in use by another LUN")
+        }
+    }
+
+    /// A LUN that is not the one we knew at that address is served read only.
+    private func checkKnownDisk(_ session: Session, _ key: String) throws {
+        guard let file = source.file else { return }
+        let path = KnownDisks.path(besides: file)
+        let recognized = try filesQueue.sync {
+            let before = try KnownDisks.load(from: path)
+            var known = before
+            let recognized = known.recognize(session.identity, at: key)
+            if known != before { try known.save(to: path) }
+            return recognized
+        }
+        guard !recognized else { return }
+        session.allowWrites = false
+        logError("target \(session.targetID): not the disk seen here before, or its size changed; "
+                 + "read only until you confirm it in the app")
+    }
+
     // MARK: - From the dext (dextQueue)
 
     private func takeTask(_ taskID: UInt64, seq: UInt64) {
         guard acceptingTasks else {
-            // Still pending in the dext. Only its target drain can end it.
+            // Still pending in the driver. Only its target drain can end it.
             trace.routine("StopPending", seq: seq, task: taskID)
             return
         }
         let descriptor: ISCSIKitTaskDescriptor, received: Data?
         do {
-            (descriptor, received) = try dext.dequeueTask(taskID, seq: seq)
+            (descriptor, received) = try driver.dequeueTask(taskID, seq: seq)
         } catch {
             // Nothing to complete: the dext closes the task itself.
             trace.daemon("DequeueFailed", seq: seq, task: taskID, "error=\"\(error)\"")
@@ -269,7 +641,7 @@ final class SessionPump: @unchecked Sendable {
             report(command, .transportFailure("the data to write did not arrive"))
             return
         }
-        guard let session = sessions[descriptor.targetID] else {
+        guard let session = lock.withLock({ sessions[descriptor.targetID] }) else {
             report(command, .transportFailure("no such target"))
             return
         }
@@ -295,7 +667,7 @@ final class SessionPump: @unchecked Sendable {
         guard acceptingTasks else { return }
         let waiting: [(taskID: UInt64, ageMs: UInt64, seq: UInt64)]
         do {
-            waiting = try dext.listPending(minAgeMs: 2000)
+            waiting = try driver.listPending(minAgeMs: 2000)
         } catch {
             if CompletionError(code: error.dextCode) == .detached { dextGone(error) }
             return
@@ -359,7 +731,7 @@ final class SessionPump: @unchecked Sendable {
 
     private func complete(_ response: ISCSIKitTaskResponse, _ dataIn: Data) throws {
         do {
-            try dext.completeTask(response, dataIn: dataIn)
+            try driver.completeTask(response, dataIn: dataIn)
             trace.routine("CompleteRC", seq: response.seq, task: response.taskID,
                          "rc=0x0 status=0x\(String(response.status, radix: 16)) bytes=\(response.bytesTransferred)")
         } catch {
@@ -376,7 +748,7 @@ final class SessionPump: @unchecked Sendable {
     private func drainTrace() -> Bool {
         while true {
             do {
-                let batch = try dext.readEvents(from: dextEventIndex)
+                let batch = try driver.readEvents(from: dextEventIndex)
                 if batch.lost > 0 {
                     dextEventsLost += batch.lost
                     trace.note("dext ring overwrote \(batch.lost) events (total lost \(dextEventsLost))")
@@ -392,7 +764,7 @@ final class SessionPump: @unchecked Sendable {
     }
 
     private func reportStats() {
-        guard let now = try? dext.stats() else { return }
+        guard let now = try? driver.stats() else { return }
         // Quiet only when nothing happened and nothing is waiting.
         guard now.received != reported.received || now.completed != reported.completed
                 || now.pending > 0 || now.inFlight > 0 || now.busy > 0
@@ -431,7 +803,11 @@ final class SessionPump: @unchecked Sendable {
             // Never veto sleep; acknowledge immediately or the system stalls.
             IOAllowPowerChange(powerRootPort, Int(bitPattern: argument))
         case kMessageSystemHasPoweredOn:
-            for session in sessions.values {
+            let current = lock.withLock {
+                for key in links.keys { links[key]?.nextTry = 0 }
+                return Array(sessions.values)
+            }
+            for session in current {
                 session.queue.async { session.worker.reset("system woke") }
             }
         default:
@@ -456,28 +832,41 @@ final class SessionPump: @unchecked Sendable {
     /// keep serving all targets, try to restore the previous mounts and let
     /// the next signal retry the shutdown.
     private func shutDown() {
-        guard !stopping else { return }
-        stopping = true
+        let refused = lock.withLock {
+            if stopping { return true }
+            stopping = true
+            stopProblem = nil
+            return false
+        }
+        guard !refused else { return }
         say("shutting down")
-        if let reason = MountedDisk.prepare(targets: Set(sessions.keys), unreachable: silentTarget) {
+        // A signal during a connection must not take a partial set of devices.
+        let reason = waitUntil(seconds: 40, { self.lock.withLock { self.operations == 0 } })
+            ? disks.prepare(Set(slotsInUse()), silentTarget)
+            : "a target is still connecting or disconnecting"
+        if let reason {
             logError("not stopping: \(reason)")
-            stopping = false
+            lock.withLock {
+                stopping = false
+                stopProblem = reason
+            }
             return
         }
+        let slots = slotsInUse()
         // The driver ends every outstanding task when removal starts. First
         // finish dequeued commands while it can still accept their replies.
         // If a login or dequeue is stuck, exit for a fresh daemon instead
         // of racing the old worker against removal.
-        guard closeSessions() else { leave(kExitRestart, closed: false) }
-        for targetID in sessions.keys {
-            do { try dext.unregisterTarget(targetID) } catch { logError("target \(targetID): \(error)") }
+        guard closeSessions() else { return leave(kExitRestart, closed: false) }
+        for targetID in slots {
+            do { try driver.unregisterTarget(targetID) } catch { logError("target \(targetID): \(error)") }
         }
         // Longer than the driver itself waits for a target's tasks (30 s).
         let end = ProcessInfo.processInfo.systemUptime + 35
         var code: Int32 = 0
-        for targetID in sessions.keys.sorted()
+        for targetID in slots
         where !waitUntil(seconds: max(0, end - ProcessInfo.processInfo.systemUptime),
-                         { try self.dext.claimTarget(targetID, identity: 0) }) {
+                         { try self.driver.claimTarget(targetID, identity: 0) }) {
             logError("target \(targetID) was not removed: its disk needs this daemon, or a restart of the Mac")
             code = kExitRestart
         }
@@ -487,7 +876,8 @@ final class SessionPump: @unchecked Sendable {
     /// Names a target that gives no sign of life within 10 s.
     private func silentTarget(_ targets: Set<UInt64>) -> String? {
         let end = DispatchTime.now() + 10
-        let asked = targets.sorted().compactMap { id in sessions[id].map { (id, $0, DispatchSemaphore(value: 0)) } }
+        let current = lock.withLock { sessions }
+        let asked = targets.sorted().compactMap { id in current[id].map { (id, $0, DispatchSemaphore(value: 0)) } }
         for (_, session, answered) in asked {
             session.queue.async {
                 session.worker.askPeer()
@@ -513,8 +903,11 @@ final class SessionPump: @unchecked Sendable {
     /// and start again.
     private func dextGone(_ error: Error) {
         stopQueue.async { [self] in
-            guard !stopping else { return }
-            stopping = true
+            let already = lock.withLock {
+                defer { stopping = true }
+                return stopping
+            }
+            guard !already else { return }
             logError("the driver no longer accepts this daemon: \(error); restarting")
             leave(kExitRestart, closed: closeSessions())
         }
@@ -525,15 +918,18 @@ final class SessionPump: @unchecked Sendable {
     /// the sockets and throws away what they had not sent.
     private func closeSessions() -> Bool {
         let admission = BoundedClose.Work(on: dextQueue) { [self] in acceptingTasks = false }
-        return BoundedClose.run(sessions.values.map { session in
-            BoundedClose.Work(on: session.queue) {
-                session.timer?.cancel()
-                session.worker.stop()
-            }
-        }, after: admission, within: 5)
+        return BoundedClose.run(lock.withLock { sessions.values.map(Self.closing) }, after: admission, within: 5)
     }
 
-    private func leave(_ code: Int32, closed: Bool) -> Never {
+    private static func closing(_ session: Session) -> BoundedClose.Work {
+        BoundedClose.Work(on: session.queue) {
+            session.timer?.cancel()
+            session.worker.stop()
+        }
+    }
+
+    private func leave(_ code: Int32, closed: Bool) {
+        control?.stop()
         if !closed {
             logError("task intake or a session did not close in time")
         }
@@ -550,7 +946,7 @@ final class SessionPump: @unchecked Sendable {
             logError("the trace could not be written in time")
         }
         _ = Output.flush(seconds: 2)
-        // Not exit(): it would flush stdio, and could wait for the disk again.
-        _exit(code)
+        // Not the C exit: it would flush stdio, and could wait for the disk again.
+        exit(code)
     }
 }

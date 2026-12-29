@@ -3,7 +3,7 @@ import SwiftUI
 struct ContentView: View {
     @EnvironmentObject private var extensionManager: ExtensionManager
     @StateObject private var targetStore: TargetStore
-    @StateObject private var daemon = DaemonController()
+    @StateObject private var daemon: DaemonController
 
     @State private var newName = ""
     @State private var newURL = ""
@@ -14,8 +14,10 @@ struct ContentView: View {
     @State private var enablingWrites: ISCSITarget?
     @State private var confirmingDisk: ISCSITarget?
 
-    init(targetStore: @autoclosure @escaping () -> TargetStore = TargetStore()) {
+    init(targetStore: @autoclosure @escaping () -> TargetStore = TargetStore(),
+         daemon: @autoclosure @escaping () -> DaemonController = DaemonController()) {
         _targetStore = StateObject(wrappedValue: targetStore())
+        _daemon = StateObject(wrappedValue: daemon())
     }
 
     var body: some View {
@@ -55,13 +57,14 @@ struct ContentView: View {
                                     .font(.caption.monospaced())
                                     .foregroundStyle(.secondary)
                                     .textSelection(.enabled)
+                                connectionStatus(of: target)
                                 if targetStore.isReplaced(target) {
                                     HStack {
                                         Label("Different disk or size than before: read only",
                                               systemImage: "exclamationmark.triangle")
                                             .foregroundStyle(.orange)
                                         Button("Accept This Disk…") { confirmingDisk = target }
-                                            .disabled(!canEditTargets)
+                                            .disabled(!canEdit(target))
                                     }
                                     .font(.caption)
                                 }
@@ -74,15 +77,16 @@ struct ContentView: View {
                                         targetStore.setAllowsWrites(false, for: target)
                                     }
                                 }))
-                                .disabled(!canEditTargets)
-                                .help("Applies the next time you connect. Needs macOS 27.3 or later.")
+                                .disabled(!canEdit(target))
+                                .help("Disconnect the target to change this. Needs macOS 27.3 or later.")
+                            connectionButton(for: target)
                             Button(role: .destructive) {
                                 targetStore.remove(target)
                             } label: {
                                 Image(systemName: "trash")
                             }
                             .accessibilityLabel("Remove \(target.name)")
-                            .disabled(!canEditTargets)
+                            .disabled(!canEdit(target))
                         }
                     }
                     Divider()
@@ -123,12 +127,10 @@ struct ContentView: View {
                     HStack {
                         daemonStatusView
                         Spacer()
-                        Button("Connect All") {
-                            daemon.start(configPath: TargetStore.configPath)
-                        }
-                        .disabled(isDaemonRunning || daemon.removingAgent || targetStore.targets.isEmpty)
-                        Button("Disconnect") { daemon.stop() }
-                            .disabled(daemon.state == .stopped)
+                        Button("Connect All") { daemon.connect(nil) }
+                            .disabled(daemon.removingAgent || targetStore.targets.allSatisfy { !canEdit($0) })
+                        Button("Disconnect All") { daemon.disconnectAll() }
+                            .disabled(!daemon.isRunning)
                     }
                     HStack {
                         Text("Path:")
@@ -162,7 +164,7 @@ struct ContentView: View {
         }
         .padding(24)
         .frame(minWidth: 620, minHeight: 520)
-        .onChange(of: daemon.state) { targetStore.reloadKnownDisks() }
+        .onChange(of: daemon.reply) { targetStore.reloadKnownDisks() }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             targetStore.reloadKnownDisks()
         }
@@ -186,8 +188,60 @@ struct ContentView: View {
         Binding(get: { target.wrappedValue != nil }, set: { if !$0 { target.wrappedValue = nil } })
     }
 
-    /// The daemon reads the list once, when it starts.
-    private var canEditTargets: Bool { daemon.state == .stopped && daemon.agentStatus != .enabled }
+    /// The daemon reads a target's settings when it connects it.
+    private func canEdit(_ target: ISCSITarget) -> Bool {
+        guard let status = daemon.status(of: target) else { return true }
+        return [.disconnected, .failed].contains(status.state)
+    }
+
+    @ViewBuilder
+    private func connectionButton(for target: ISCSITarget) -> some View {
+        let state = daemon.status(of: target)?.state ?? .disconnected
+        if [.disconnected, .failed].contains(state) {
+            Button("Connect") { daemon.connect(target) }
+                .disabled(daemon.removingAgent)
+        } else {
+            Button("Disconnect") { daemon.disconnect(target) }
+                .disabled(state == .connecting || state == .disconnecting)
+                .help("It stays disconnected until you connect it again, also after a restart.")
+        }
+    }
+
+    @ViewBuilder
+    private func connectionStatus(of target: ISCSITarget) -> some View {
+        if let status = daemon.status(of: target) {
+            Group {
+                switch status.state {
+                case .disconnected:
+                    Label("Disconnected", systemImage: "circle.dashed").foregroundStyle(.secondary)
+                case .connecting:
+                    Label("Connecting…", systemImage: "hourglass").foregroundStyle(.secondary)
+                case .disconnecting:
+                    Label("Disconnecting…", systemImage: "hourglass").foregroundStyle(.secondary)
+                case .reconnecting:
+                    Label("Connection lost. Trying again…", systemImage: "exclamationmark.triangle")
+                        .foregroundStyle(.orange)
+                case .connected:
+                    Label(connectedText(status), systemImage: "checkmark.circle.fill").foregroundStyle(.green)
+                case .failed:
+                    Label("Not connected. Trying again…", systemImage: "exclamationmark.triangle")
+                        .foregroundStyle(.orange)
+                }
+                if let problem = status.problem {
+                    Text(status.state == .failed ? problem : "Still connected: \(problem)")
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .font(.caption)
+        }
+    }
+
+    private func connectedText(_ status: Control.Target) -> String {
+        let access = status.writable ? "Connected" : "Connected, read only"
+        let volumes = status.volumes.map { ($0 as NSString).lastPathComponent }
+        guard !volumes.isEmpty else { return status.disk.map { "\(access): \($0)" } ?? access }
+        return "\(access): \(volumes.joined(separator: ", "))"
+    }
 
     private var canAdd: Bool {
         !newName.isEmpty && newURL.hasPrefix("iscsi://")
@@ -240,22 +294,26 @@ struct ContentView: View {
         isDaemonRunning || daemon.removingAgent || daemon.agentStatus == .enabled
     }
 
-    private var isDaemonRunning: Bool {
-        if case .running = daemon.state { return true }
-        return false
-    }
+    private var isDaemonRunning: Bool { daemon.isRunning }
 
     @ViewBuilder
     private var daemonStatusView: some View {
-        switch daemon.state {
-        case .stopped:
-            Label("Disconnected", systemImage: "circle.dashed")
-        case .running(let pid):
-            Label("Connected (pid \(pid))", systemImage: "checkmark.circle.fill")
-                .foregroundStyle(.green)
-        case .failed(let message):
-            Label(message, systemImage: "xmark.circle.fill")
-                .foregroundStyle(.red)
+        if let reply = daemon.reply {
+            VStack(alignment: .leading) {
+                Label("Running (pid \(reply.pid))", systemImage: "checkmark.circle.fill")
+                    .foregroundStyle(.green)
+                if let error = reply.error { Text("Not stopped: \(error)").font(.caption) }
+            }
+        } else {
+            switch daemon.state {
+            case .stopped:
+                Label("Not running", systemImage: "circle.dashed")
+            case .running:
+                Label("Starting…", systemImage: "hourglass")
+            case .failed(let message):
+                Label(message, systemImage: "xmark.circle.fill")
+                    .foregroundStyle(.red)
+            }
         }
     }
 }
@@ -263,6 +321,7 @@ struct ContentView: View {
 #Preview {
     // Never the user's own list: opening it moves its passwords.
     let path = FileManager.default.temporaryDirectory.appendingPathComponent("iSCSIKit-preview/targets.json")
-    ContentView(targetStore: TargetStore(path: path, defaults: UserDefaults(suiteName: "iSCSIKit-preview")!))
+    ContentView(targetStore: TargetStore(path: path, defaults: UserDefaults(suiteName: "iSCSIKit-preview")!),
+                daemon: DaemonController(config: path, preview: Control.Reply()))
         .environmentObject(ExtensionManager())
 }

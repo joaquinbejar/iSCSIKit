@@ -2,8 +2,8 @@ import Foundation
 import ServiceManagement
 import os
 
-/// Launches and supervises one `iscsikitd serve` process for the configured
-/// targets. The daemon path is user-configurable because during development
+/// Talks to the daemon that serves the target list, whoever started it, and
+/// starts one when there is none. The daemon path is user-configurable because during development
 /// the binary lives in the SwiftPM build tree.
 @MainActor
 final class DaemonController: ObservableObject {
@@ -16,15 +16,23 @@ final class DaemonController: ObservableObject {
     @Published var state: State = .stopped
     @Published var log: String = ""
     @Published private(set) var removingAgent = false
+    /// What the daemon says about its targets; nil when none answers.
+    @Published private(set) var reply: Control.Reply?
 
     @Published var daemonPath: String {
         didSet { UserDefaults.standard.set(daemonPath, forKey: "daemonPath") }
     }
 
     private var process: Process?
+    private var starting = false
+    private let config: URL
+    private var socket: URL { Control.path(besides: config) }
     private let logger = Logger(subsystem: "com.taunais.iscsikit", category: "DaemonController")
 
-    init() {
+    /// `preview`: a fixed answer, and no daemon.
+    init(config: URL = TargetStore.configPath, preview: Control.Reply? = nil) {
+        self.config = config
+        reply = preview
         let bundled = Bundle.main.bundleURL
             .appendingPathComponent("Contents/Library/iSCSIKitDaemon.app/Contents/MacOS/iSCSIKitDaemon").path
         let fallback = FileManager.default.isExecutableFile(atPath: bundled)
@@ -39,9 +47,75 @@ final class DaemonController: ObservableObject {
         } else {
             daemonPath = fallback
         }
+        guard preview == nil else { return }
+        Task { [weak self] in
+            while let self {
+                await self.refresh()
+                try? await Task.sleep(for: .seconds(1))
+            }
+        }
     }
 
-    func start(configPath: URL) {
+    // MARK: - Targets
+
+    var isRunning: Bool { reply != nil || process != nil }
+
+    func status(of target: ISCSITarget) -> Control.Target? {
+        guard let key = KnownDisks.key(url: target.url) else { return nil }
+        return reply?.targets.first { $0.key == key }
+    }
+
+    /// Nil: every target.
+    func connect(_ target: ISCSITarget?) {
+        guard let request = request(.connect, target) else { return }
+        if reply == nil { start() }
+        Task {
+            // A daemon just started takes a moment to listen.
+            for _ in 0..<40 {
+                if await send(request) || process == nil { break }
+                try? await Task.sleep(for: .milliseconds(250))
+            }
+            starting = false
+        }
+    }
+
+    func disconnect(_ target: ISCSITarget) {
+        guard let request = request(.disconnect, target) else { return }
+        Task { await send(request) }
+    }
+
+    /// The login agent's daemon stays, with nothing connected.
+    func disconnectAll() {
+        guard reply != nil else { return stop() }
+        Task { await send(.init(agentStatus == .enabled ? .disconnect : .stop)) }
+    }
+
+    private func request(_ command: Control.Request.Command, _ target: ISCSITarget?) -> Control.Request? {
+        guard let target else { return .init(command) }
+        guard let key = KnownDisks.key(url: target.url) else {
+            state = .failed("The address of \(target.name) is not valid.")
+            return nil
+        }
+        return .init(command, target: key)
+    }
+
+    @discardableResult private func send(_ request: Control.Request) async -> Bool {
+        let socket = socket
+        let answer = await Task.detached { try? Control.send(request, to: socket) }.value
+        if answer != reply { reply = answer }
+        return answer != nil
+    }
+
+    private func refresh() async {
+        guard await send(.init(.status)), !starting, agentStatus != .enabled,
+              let targets = reply?.targets, targets.allSatisfy({ $0.state == .disconnected }) else { return }
+        // Started for the user's targets, and none is left.
+        await send(.init(.stop))
+    }
+
+    // MARK: - Process
+
+    private func start() {
         // A failed daemon must be restartable; only a live process blocks.
         guard process == nil, !removingAgent else { return }
         guard FileManager.default.isExecutableFile(atPath: daemonPath) else {
@@ -54,7 +128,7 @@ final class DaemonController: ObservableObject {
         // Serve from the shared config file, not a bare URL list, so mutual
         // CHAP credentials the UI stored reach the daemon (and the manual
         // path matches the login agent exactly).
-        process.arguments = ["serve", "--config", configPath.path]
+        process.arguments = ["serve", "--config", config.path, "--idle"]
 
         let pipe = Pipe()
         process.standardOutput = pipe
@@ -87,6 +161,7 @@ final class DaemonController: ObservableObject {
         do {
             try process.run()
             self.process = process
+            starting = true
             state = .running(pid: process.processIdentifier)
             logger.info("daemon started, pid \(process.processIdentifier)")
         } catch {
@@ -109,7 +184,7 @@ final class DaemonController: ObservableObject {
         return try? FileHandle(forWritingTo: url)
     }
 
-    func stop() {
+    private func stop() {
         if let process {
             process.interrupt()  // SIGINT: daemon unregisters targets and exits
         } else {

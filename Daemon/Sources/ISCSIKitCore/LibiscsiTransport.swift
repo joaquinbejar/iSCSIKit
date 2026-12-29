@@ -36,7 +36,7 @@ public final class LibiscsiTransport: SCSITransport {
     public var onFailure: ((String) -> Void)?
     public var isOverdue: (() -> Bool)?
     private let endEarlierCommands: Bool
-    /// Runs after each login, before any command.
+    /// Runs after each login, before anything that changes the target.
     private let onLogin: (Initiator) throws -> Void
 
     /// - Parameter endEarlierCommands: make the target confirm, at every login,
@@ -57,8 +57,8 @@ public final class LibiscsiTransport: SCSITransport {
         try fresh.prepareManagedSession(isid: url.sessionID, loginTimeout: Self.loginTimeout)
         try fresh.connect(to: url)
         try Self.discardOutputOnClose(fresh.fileDescriptor)
-        if endEarlierCommands { try fresh.endEarlierCommands(lun: url.lun) }
         try onLogin(fresh)
+        if endEarlierCommands { try fresh.endEarlierCommands(lun: url.lun) }
         try fresh.disableTimeout()
         initiator = fresh
         try attach(fresh.fileDescriptor)
