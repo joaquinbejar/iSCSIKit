@@ -70,6 +70,7 @@ older controller path.
 - [x] Discovery, login, CHAP and mutual CHAP, multi-session, reconnection,
       sleep/wake, launchd login agent
 - [x] App in English and Spanish that finds the targets of a NAS and their LUNs
+- [x] Speed, response time and reconnections of each disk
 - [x] Dext ↔ daemon transport (async task notification, dequeue/complete)
       with an asynchronous pump: dozens of commands in flight per session
 - [x] Developer ID signing, notarization, DMG; entitlement model documented
@@ -97,7 +98,7 @@ System Settings. Choose **Add Target**, enter the address of your NAS, pick a
 target and choose Connect. Targets are read only by default (see Status). `docs/SIGNING.md` explains how to verify
 the signatures and entitlements of any build.
 
-Version 0.5.0 ships driver build 48, the same as 0.3.0. Its code is that of
+Version 0.6.0 ships driver build 48, the same as 0.3.0. Its code is that of
 build 44. Before upgrading, choose **Disconnect All** and turn off
 **Connect at login** (up to 0.4.0, remove the login agent).
 
@@ -239,7 +240,7 @@ The same can be asked from a terminal, through a socket in that folder that
 only your user can open:
 
 ```sh
-iscsikitd status
+iscsikitd status            # --json adds totals since each disk was connected
 iscsikitd connect iqn.2004-04.com.example:target0/0     # or --all
 iscsikitd disconnect iqn.2004-04.com.example:target0/0
 iscsikitd stop
