@@ -45,6 +45,9 @@ public final class Initiator {
     public static let defaultInitiatorName = "iqn.2026-08.com.taunais.iscsikit:initiator"
 
     let context: OpaquePointer
+    /// Seconds that connecting or one blocking command may take; 0: no limit.
+    private var timeout: Int32 = 0
+    private var waiters: [Waiter] = []
 
     public init(initiatorName: String = Initiator.defaultInitiatorName) throws {
         guard let ctx = iscsi_create_context(initiatorName) else {
@@ -57,6 +60,9 @@ public final class Initiator {
         iscsi_destroy_context(context)
     }
 
+    private static let noAnswer =
+        ISCSIError.libiscsi("The target did not answer in time. Check its address and the network.")
+
     func lastError() -> ISCSIError {
         let text = iscsi_get_error(context).map { String(cString: $0) } ?? "unknown libiscsi error"
         // What libiscsi says when nobody takes the connection, and also when the
@@ -65,6 +71,7 @@ public final class Initiator {
             return .libiscsi("The target does not accept the connection. Check that it is on, its address and port, "
                              + "and the user and password.")
         }
+        if text.contains("timed out") { return Self.noAnswer }
         if text.contains("Authentication failure(") || text.contains("Authorization failure(") { return .refused }
         return .libiscsi(text)
     }
@@ -73,32 +80,83 @@ public final class Initiator {
         guard result == 0 else { throw lastError() }
     }
 
+    // MARK: - Blocking calls
+
+    // libiscsi's own `_sync` calls keep their state on the stack. When the
+    // connection fails they return with the command still queued, and
+    // destroying the context later writes to that stack.
+
+    private final class Waiter {
+        var status: Int32?
+        let answer: (UnsafeMutableRawPointer?) -> Void
+        init(_ answer: @escaping (UnsafeMutableRawPointer?) -> Void) { self.answer = answer }
+    }
+
+    /// Starts something that calls back once, and waits for it. `answer` gets
+    /// libiscsi's data, valid only during the call.
+    func wait(answer: @escaping (UnsafeMutableRawPointer?) -> Void = { _ in },
+              _ start: (iscsi_command_cb?, UnsafeMutableRawPointer) -> Int32) throws {
+        let waiter = Waiter(answer)
+        // Kept until the context is gone: it can call back again then.
+        waiters.append(waiter)
+        try check(start({ _, status, data, waiter in
+            guard let waiter else { return }
+            let own = Unmanaged<Waiter>.fromOpaque(waiter).takeUnretainedValue()
+            guard own.status == nil else { return }
+            own.status = status
+            if status == SCSI_STATUS_GOOD.rawValue { own.answer(data) }
+        }, Unmanaged.passUnretained(waiter).toOpaque()))
+        try serve { waiter.status != nil }
+        guard waiter.status == Int32(SCSI_STATUS_GOOD.rawValue) else { throw lastError() }
+    }
+
+    private func serve(until done: () -> Bool) throws {
+        let start = DispatchTime.now().uptimeNanoseconds
+        while !done() {
+            guard timeout == 0
+                    || DispatchTime.now().uptimeNanoseconds - start <= UInt64(timeout) * 1_000_000_000 else {
+                throw Self.noAnswer
+            }
+            var socket = pollfd(fd: fileDescriptor, events: Int16(truncatingIfNeeded: wantedEvents), revents: 0)
+            let ready = poll(&socket, 1, 1000)
+            guard ready >= 0 || errno == EINTR else {
+                throw ISCSIError.libiscsi("poll: \(String(cString: strerror(errno)))")
+            }
+            let result = iscsi_service(context, ready > 0 ? Int32(socket.revents) : 0)
+            guard done() || (result == 0 && fileDescriptor >= 0) else { throw lastError() }
+        }
+    }
+
+    func setTimeout(_ seconds: Int32) throws {
+        try check(iscsi_set_timeout(context, seconds))
+        timeout = seconds
+    }
+
     // MARK: - Discovery
 
     /// SendTargets discovery against a portal ("host" or "host:port").
     public func discoverTargets(portal: String, chap: CHAPCredentials? = nil) throws -> [DiscoveredTarget] {
         try check(iscsi_set_session_type(context, ISCSI_SESSION_DISCOVERY))
         if let chap { try check(iscsi_set_initiator_username_pwd(context, chap.username, chap.password)) }
-        try check(iscsi_connect_sync(context, portal))
-        try check(iscsi_login_sync(context))
         defer { iscsi_disconnect(context) }
-
-        guard let head = iscsi_discovery_sync(context) else { throw lastError() }
-        defer { iscsi_free_discovery_data(context, head) }
+        try wait { iscsi_connect_async(context, portal, $0, $1) }
+        try wait { iscsi_login_async(context, $0, $1) }
 
         var targets: [DiscoveredTarget] = []
-        var node: UnsafeMutablePointer<iscsi_discovery_address>? = head
-        while let current = node {
-            let name = current.pointee.target_name.map { String(cString: $0) } ?? ""
-            var portals: [String] = []
-            var portalNode = current.pointee.portals
-            while let portal = portalNode {
-                if let text = portal.pointee.portal { portals.append(String(cString: text)) }
-                portalNode = portal.pointee.next
+        try wait(answer: { data in
+            var node = data?.assumingMemoryBound(to: iscsi_discovery_address.self)
+            while let current = node {
+                let name = current.pointee.target_name.map { String(cString: $0) } ?? ""
+                var portals: [String] = []
+                var portalNode = current.pointee.portals
+                while let portal = portalNode {
+                    if let text = portal.pointee.portal { portals.append(String(cString: text)) }
+                    portalNode = portal.pointee.next
+                }
+                targets.append(DiscoveredTarget(name: name, portals: portals))
+                node = current.pointee.next
             }
-            targets.append(DiscoveredTarget(name: name, portals: portals))
-            node = current.pointee.next
-        }
+        }, { iscsi_discovery_async(context, $0, $1) })
         return targets
     }
 
@@ -166,7 +224,7 @@ public final class Initiator {
         if let chap {
             try check(iscsi_set_initiator_username_pwd(context, chap.username, chap.password))
         }
-        try check(iscsi_full_connect_sync(context, portal, lun))
+        try wait { iscsi_full_connect_async(context, portal, lun, $0, $1) }
     }
 
     public func connect(to url: TargetURL) throws {
@@ -183,12 +241,12 @@ public final class Initiator {
     public func prepareManagedSession(isid: UInt32, loginTimeout: Int32) throws {
         try check(iscsi_set_isid_random(context, isid & 0xFF_FFFF, 0))
         iscsi_set_noautoreconnect(context, 1)
-        try check(iscsi_set_timeout(context, loginTimeout))
+        try setTimeout(loginTimeout)
     }
 
     /// Commands get no libiscsi timeout: the worker owns their deadlines.
     public func disableTimeout() throws {
-        try check(iscsi_set_timeout(context, 0))
+        try setTimeout(0)
     }
 
     /// Pings the target. Returns how many pings are still unanswered. While
@@ -207,8 +265,13 @@ public final class Initiator {
     /// on any session, is left to run. Throws unless it is: a target that will
     /// not confirm it must not be written to.
     public func endEarlierCommands(lun: Int32) throws {
-        guard iscsi_task_mgmt_lun_reset_sync(context, UInt32(lun)) == 0 else {
-            throw ISCSIError.libiscsi("the target did not confirm the end of earlier commands: \(lastError())")
+        var response: UInt32 = 0
+        do {
+            try wait(answer: { response = $0?.loadUnaligned(as: UInt32.self) ?? 0 },
+                     { iscsi_task_mgmt_lun_reset_async(context, UInt32(lun), $0, $1) })
+            guard response == 0 else { throw ISCSIError.libiscsi("response \(response)") }
+        } catch {
+            throw ISCSIError.libiscsi("the target did not confirm the end of earlier commands: \(error)")
         }
         // The reset is announced to us too, as a unit attention.
         for _ in 0..<5 {
@@ -223,37 +286,37 @@ public final class Initiator {
 
     // MARK: - I/O
 
+    /// What a command that only reads answers. Throws unless its status is GOOD.
+    func query(lun: Int32, cdb: [UInt8], length: Int) throws -> Data {
+        let result = try execute(lun: lun, cdb: Data(cdb), direction: .read, transferLength: UInt32(length))
+        guard result.status == 0 else {
+            throw ISCSIError.libiscsi("command 0x\(String(cdb[0], radix: 16)): status \(result.status), "
+                                      + "sense \(result.sense.map { String(format: "%02x", $0) }.joined())")
+        }
+        return result.dataIn
+    }
+
     public func readCapacity(lun: Int32) throws -> TargetCapacity {
-        guard let task = iscsi_readcapacity16_sync(context, lun) else { throw lastError() }
-        defer { scsi_free_scsi_task(task) }
-        guard task.pointee.status == SCSI_STATUS_GOOD.rawValue,
-              let raw = scsi_datain_unmarshall(task) else { throw lastError() }
-        let capacity = raw.assumingMemoryBound(to: scsi_readcapacity16.self).pointee
-        return TargetCapacity(blocks: capacity.returned_lba &+ 1, blockSize: capacity.block_length)
+        let answer = [UInt8](try query(lun: lun, cdb: [0x9E, 0x10, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 32, 0, 0], length: 32))
+        guard answer.count >= 12 else { throw ISCSIError.libiscsi("READ CAPACITY: \(answer.count) bytes") }
+        return TargetCapacity(blocks: answer[0..<8].reduce(0) { $0 << 8 | UInt64($1) } &+ 1,
+                              blockSize: answer[8..<12].reduce(0) { $0 << 8 | UInt32($1) })
     }
 
     /// Raw standard INQUIRY data (what the kernel sees through the dext).
     public func inquiryData(lun: Int32) throws -> Data {
-        guard let task = iscsi_inquiry_sync(context, lun, 0, 0, 255) else { throw lastError() }
-        defer { scsi_free_scsi_task(task) }
-        guard task.pointee.status == SCSI_STATUS_GOOD.rawValue,
-              task.pointee.datain.size > 0, let base = task.pointee.datain.data else { throw lastError() }
-        return Data(bytes: base, count: Int(task.pointee.datain.size))
+        let answer = try query(lun: lun, cdb: [0x12, 0, 0, 0, 255, 0], length: 255)
+        guard !answer.isEmpty else { throw ISCSIError.libiscsi("INQUIRY: no data") }
+        return answer
     }
 
     public func inquiry(lun: Int32) throws -> String {
-        guard let task = iscsi_inquiry_sync(context, lun, 0, 0, 255) else { throw lastError() }
-        defer { scsi_free_scsi_task(task) }
-        guard task.pointee.status == SCSI_STATUS_GOOD.rawValue,
-              let raw = scsi_datain_unmarshall(task) else { throw lastError() }
-        let inquiry = raw.assumingMemoryBound(to: scsi_inquiry_standard.self).pointee
-        let vendor = withUnsafeBytes(of: inquiry.vendor_identification) { buffer in
-            String(decoding: buffer.prefix(while: { $0 != 0 }), as: UTF8.self)
+        let answer = [UInt8](try inquiryData(lun: lun))
+        func text(_ range: Range<Int>) -> String {
+            String(decoding: answer.dropFirst(range.lowerBound).prefix(range.count).prefix { $0 != 0 }, as: UTF8.self)
+                .trimmingCharacters(in: .whitespaces)
         }
-        let product = withUnsafeBytes(of: inquiry.product_identification) { buffer in
-            String(decoding: buffer.prefix(while: { $0 != 0 }), as: UTF8.self)
-        }
-        return "\(vendor.trimmingCharacters(in: .whitespaces)) \(product.trimmingCharacters(in: .whitespaces))"
+        return "\(text(8..<16)) \(text(16..<32))"
     }
 
     /// Fingerprint of the LUN behind the URL: its address, what it says it is,
@@ -352,23 +415,12 @@ public final class Initiator {
     /// data path for the dext: macOS builds the CDBs, we just transport them.
     public func execute(lun: Int32, cdb: Data, direction: TransferDirection,
                         transferLength: UInt32, dataOut: Data.SubSequence? = nil) throws -> RawResult {
-        var cdbBytes = [UInt8](cdb)
-        guard let task = scsi_create_task(Int32(cdbBytes.count), &cdbBytes,
-                                          direction.xferDir, Int32(transferLength)) else {
-            throw lastError()
-        }
-        defer { scsi_free_scsi_task(task) }
-
-        var outBytes = [UInt8](dataOut ?? Data())
-        let result: UnsafeMutablePointer<scsi_task>? = outBytes.withUnsafeMutableBufferPointer { buffer in
-            if direction == .write, let base = buffer.baseAddress, !buffer.isEmpty {
-                var payload = iscsi_data(size: buffer.count, data: base)
-                return iscsi_scsi_command_sync(context, lun, task, &payload)
-            }
-            return iscsi_scsi_command_sync(context, lun, task, nil)
-        }
-        guard result != nil else { throw lastError() }
-        return try Self.makeResult(task: task, status: task.pointee.status, direction: direction)
+        final class Answer { var result: Result<RawResult, Error>? }
+        let answer = Answer()
+        try executeAsync(lun: lun, cdb: cdb, direction: direction, transferLength: transferLength,
+                         dataOut: dataOut) { answer.result = $0 }
+        try serve { answer.result != nil }
+        return try answer.result!.get()
     }
 
     /// Turns a finished libiscsi task into a RawResult. A failed transfer
@@ -513,12 +565,8 @@ public final class Initiator {
     }
 
     public func read(lun: Int32, lba: UInt64, blocks: UInt32, blockSize: UInt32) throws -> Data {
-        guard let task = iscsi_read16_sync(context, lun, lba, blocks * blockSize,
-                                           Int32(blockSize), 0, 0, 0, 0, 0) else {
-            throw lastError()
-        }
-        defer { scsi_free_scsi_task(task) }
-        guard task.pointee.status == SCSI_STATUS_GOOD.rawValue else { throw lastError() }
-        return Data(bytes: task.pointee.datain.data, count: Int(task.pointee.datain.size))
+        let cdb = [0x88, 0] + withUnsafeBytes(of: lba.bigEndian, Array.init)
+            + withUnsafeBytes(of: blocks.bigEndian, Array.init) + [0, 0]
+        return try query(lun: lun, cdb: cdb, length: Int(blocks * blockSize))
     }
 }

@@ -3,21 +3,15 @@ import ServiceManagement
 import os
 
 /// Talks to the daemon that serves the target list, whoever started it, and
-/// starts one when there is none. The daemon path is user-configurable because during development
-/// the binary lives in the SwiftPM build tree.
+/// starts one when there is none.
 @MainActor
 final class DaemonController: ObservableObject {
-    enum State: Equatable {
-        case stopped
-        case running(pid: Int32)
-        case failed(String)
-    }
-
-    @Published var state: State = .stopped
-    @Published var log: String = ""
-    @Published private(set) var removingAgent = false
     /// What the daemon says about its targets; nil when none answers.
     @Published private(set) var reply: Control.Reply?
+    /// The last thing that went wrong with the daemon itself.
+    @Published private(set) var problem: String?
+    /// Turning "Connect at login" on or off: the disks are being let go.
+    @Published private(set) var isChangingMode = false
 
     @Published var daemonPath: String {
         didSet { UserDefaults.standard.set(daemonPath, forKey: "daemonPath") }
@@ -29,24 +23,20 @@ final class DaemonController: ObservableObject {
     private var socket: URL { Control.path(besides: config) }
     private let logger = Logger(subsystem: "com.taunais.iscsikit", category: "DaemonController")
 
+    static var includedDaemon: String {
+        Bundle.main.bundleURL.appendingPathComponent(
+            "Contents/Library/iSCSIKitDaemon.app/Contents/MacOS/iSCSIKitDaemon").path
+    }
+
     /// `preview`: a fixed answer, and no daemon.
-    init(config: URL = TargetStore.configPath, preview: Control.Reply? = nil) {
+    init(config: URL = TargetStore.configPath, daemonPath: String? = nil, preview: Control.Reply? = nil) {
         self.config = config
         reply = preview
-        let bundled = Bundle.main.bundleURL
-            .appendingPathComponent("Contents/Library/iSCSIKitDaemon.app/Contents/MacOS/iSCSIKitDaemon").path
-        let fallback = FileManager.default.isExecutableFile(atPath: bundled)
-            ? bundled
-            : "/opt/homebrew/bin/iscsikitd"
-        // A saved path from an older build can point at a daemon that no
-        // longer exists (the CLI moved into the nested bundle); never let a
-        // stale preference shadow a working default.
-        if let saved = UserDefaults.standard.string(forKey: "daemonPath"),
-           FileManager.default.isExecutableFile(atPath: saved) {
-            daemonPath = saved
-        } else {
-            daemonPath = fallback
-        }
+        // A saved path can point at a binary that no longer exists.
+        let saved = UserDefaults.standard.string(forKey: "daemonPath")
+        self.daemonPath = daemonPath
+            ?? saved.flatMap { FileManager.default.isExecutableFile(atPath: $0) ? $0 : nil }
+            ?? Self.includedDaemon
         guard preview == nil else { return }
         Task { [weak self] in
             while let self {
@@ -54,6 +44,11 @@ final class DaemonController: ObservableObject {
                 try? await Task.sleep(for: .seconds(1))
             }
         }
+    }
+
+    /// The daemon's messages are fixed English sentences: keys of our catalog.
+    static func localized(_ message: String) -> String {
+        Bundle.main.localizedString(forKey: message, value: message, table: nil)
     }
 
     // MARK: - Targets
@@ -86,14 +81,14 @@ final class DaemonController: ObservableObject {
 
     /// The login agent's daemon stays, with nothing connected.
     func disconnectAll() {
-        guard reply != nil else { return stop() }
+        guard reply != nil else { process?.interrupt(); return }
         Task { await send(.init(agentStatus == .enabled ? .disconnect : .stop)) }
     }
 
     private func request(_ command: Control.Request.Command, _ target: ISCSITarget?) -> Control.Request? {
         guard let target else { return .init(command) }
         guard let key = KnownDisks.key(url: target.url) else {
-            state = .failed("The address of \(target.name) is not valid.")
+            problem = String(localized: "The address of \(target.name) is not valid.")
             return nil
         }
         return .init(command, target: key)
@@ -107,139 +102,152 @@ final class DaemonController: ObservableObject {
     }
 
     private func refresh() async {
-        guard await send(.init(.status)), !starting, agentStatus != .enabled,
+        guard await send(.init(.status)), !starting, !isChangingMode, agentStatus != .enabled,
               let targets = reply?.targets, targets.allSatisfy({ $0.state == .disconnected }) else { return }
         // Started for the user's targets, and none is left.
         await send(.init(.stop))
+    }
+
+    // MARK: - Before adding a target
+
+    func probe(_ request: Probe.Request) async -> Probe.Reply {
+        let path = daemonPath
+        return await Task.detached {
+            var failed = Probe.Reply()
+            failed.error = "The NAS did not answer."
+            let process = Process(), input = Pipe(), output = Pipe()
+            process.executableURL = URL(fileURLWithPath: path)
+            process.arguments = ["probe"]
+            process.standardInput = input
+            process.standardOutput = output
+            process.standardError = FileHandle.nullDevice
+            do {
+                let question = try JSONEncoder().encode(request)
+                try process.run()
+                try input.fileHandleForWriting.write(contentsOf: question)
+                try input.fileHandleForWriting.close()
+            } catch {
+                failed.error = error.localizedDescription
+                return failed
+            }
+            // An address that nobody has can take minutes to fail.
+            let limit = DispatchWorkItem { process.terminate() }
+            DispatchQueue.global().asyncAfter(deadline: .now() + 20, execute: limit)
+            let answer = output.fileHandleForReading.readDataToEndOfFile()
+            process.waitUntilExit()
+            limit.cancel()
+            return (try? JSONDecoder().decode(Probe.Reply.self, from: answer)) ?? failed
+        }.value
     }
 
     // MARK: - Process
 
     private func start() {
         // A failed daemon must be restartable; only a live process blocks.
-        guard process == nil, !removingAgent else { return }
+        guard process == nil, !isChangingMode else { return }
         guard FileManager.default.isExecutableFile(atPath: daemonPath) else {
-            state = .failed("daemon not found at \(daemonPath)")
+            problem = String(localized: "The background process is missing: \(daemonPath)")
             return
         }
-
         let process = Process()
         process.executableURL = URL(fileURLWithPath: daemonPath)
-        // Serve from the shared config file, not a bare URL list, so mutual
-        // CHAP credentials the UI stored reach the daemon (and the manual
-        // path matches the login agent exactly).
+        // The same file as the login agent, so both serve the same targets.
         process.arguments = ["serve", "--config", config.path, "--idle"]
-
-        let pipe = Pipe()
-        process.standardOutput = pipe
-        process.standardError = pipe
-        // Keep a copy of the daemon's output on disk: the in-app log is
-        // truncated and lost on quit, and a support request needs the trace.
-        let logFile = Self.openLogFile()
-        pipe.fileHandleForReading.readabilityHandler = { [weak self] handle in
-            let data = handle.availableData
-            guard !data.isEmpty, let text = String(data: data, encoding: .utf8) else { return }
-            logFile?.write(data)
-            Task { @MainActor [weak self] in
-                self?.log.append(text)
-                if let log = self?.log, log.count > 20_000 {
-                    self?.log = String(log.suffix(10_000))
-                }
-            }
-        }
+        // Straight to the file: the daemon outlives the app.
+        let log = Self.openLogFile() ?? FileHandle.nullDevice
+        process.standardOutput = log
+        process.standardError = log
         process.terminationHandler = { [weak self] finished in
+            let code = finished.terminationStatus
             Task { @MainActor [weak self] in
                 self?.process = nil
-                if finished.terminationStatus == 0 {
-                    self?.state = .stopped
-                } else {
-                    self?.state = .failed("daemon exited with status \(finished.terminationStatus)")
-                }
+                guard code != 0 else { return }
+                self?.problem = String(localized: "The background process stopped: \(Self.lastLogLine())")
             }
         }
-
         do {
             try process.run()
             self.process = process
             starting = true
-            state = .running(pid: process.processIdentifier)
+            problem = nil
             logger.info("daemon started, pid \(process.processIdentifier)")
         } catch {
-            state = .failed(error.localizedDescription)
+            problem = error.localizedDescription
         }
     }
 
     /// ~/Library/Logs/iSCSIKit/daemon.log, truncated at each start.
-    static let logURL: URL = {
-        let logs = FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("Logs/iSCSIKit", isDirectory: true)
-        return logs.appendingPathComponent("daemon.log")
-    }()
+    nonisolated static let logURL = FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask)[0]
+        .appendingPathComponent("Logs/iSCSIKit/daemon.log")
 
     private static func openLogFile() -> FileHandle? {
-        let url = logURL
-        try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(),
+        try? FileManager.default.createDirectory(at: logURL.deletingLastPathComponent(),
                                                  withIntermediateDirectories: true)
-        FileManager.default.createFile(atPath: url.path, contents: nil)
-        return try? FileHandle(forWritingTo: url)
+        FileManager.default.createFile(atPath: logURL.path, contents: nil)
+        return try? FileHandle(forWritingTo: logURL)
     }
 
-    private func stop() {
-        if let process {
-            process.interrupt()  // SIGINT: daemon unregisters targets and exits
-        } else {
-            state = .stopped  // clear a failed state with no live process
-        }
+    private nonisolated static func lastLogLine() -> String {
+        let text = (try? String(contentsOf: logURL, encoding: .utf8)) ?? ""
+        return text.split(separator: "\n").last.map(String.init) ?? ""
     }
 
-    // MARK: - launchd agent (daemon survives app quit, starts at login)
+    // MARK: - launchd agent (connects at login, survives the app)
 
     private let agent = SMAppService.agent(plistName: "com.taunais.iscsikit.daemon.plist")
 
     var agentStatus: SMAppService.Status { agent.status }
 
-    func installAgent() {
-        guard !removingAgent else { return }
-        do {
-            try agent.register()
-            logger.info("launch agent registered")
-        } catch {
-            state = .failed("agent install failed: \(error.localizedDescription)")
-        }
-        objectWillChange.send()
-    }
+    /// The driver must not change under a daemon or its disks.
+    var usesDriver: Bool { isRunning || isChangingMode || agentStatus == .enabled }
 
-    func removeAgent() {
-        guard !removingAgent, process == nil, agent.status == .enabled else { return }
-        removingAgent = true
-        DispatchQueue.global(qos: .userInitiated).async {
-            let ready = AgentShutdown.prepare()
-            Task { @MainActor [self] in finishRemoval(ready) }
-        }
-    }
+    func openLoginItems() { SMAppService.openSystemSettingsLoginItems() }
 
-    private func finishRemoval(_ ready: Bool) {
-        defer { removingAgent = false }
-        guard ready, process == nil, AgentShutdown.activity() == .idle else {
-            state = .failed("Could not confirm a safe stop. Close files on iSCSI disks and retry. The agent was kept.")
-            return
-        }
-        do {
-            try agent.unregister()
-            state = .stopped
-            logger.info("launch agent removed")
-        } catch {
-            state = .failed("agent removal failed: \(error.localizedDescription)")
+    /// Only one daemon can use the driver, so the present one stops first. If a
+    /// disk is busy nothing changes.
+    func setConnectsAtLogin(_ on: Bool) {
+        guard !isChangingMode, on != (agentStatus == .enabled) else { return }
+        isChangingMode = true
+        problem = nil
+        Task {
+            defer { isChangingMode = false }
+            // A running agent is stopped through launchd: unregistering it alone
+            // could kill it during a flush.
+            let ready = await on ? stopAndWait() : Task.detached { AgentShutdown.prepare() }.value
+            guard ready, process == nil, AgentShutdown.activity() == .idle else {
+                problem = reply?.error.map(Self.localized)
+                    ?? String(localized: "The disks could not be disconnected. Close the files in use on them and try again.")
+                return
+            }
+            do {
+                if on { try agent.register() } else { try await agent.unregister() }
+                logger.info("login agent \(on ? "registered" : "removed")")
+            } catch {
+                problem = error.localizedDescription
+            }
         }
     }
 
-    /// Sending SIGINT is asynchronous and the daemon may refuse to stop.
+    private func stopAndWait() async -> Bool {
+        guard isRunning else { return true }
+        guard await send(.init(.stop)) else { return false }
+        for _ in 0..<300 {
+            try? await Task.sleep(for: .milliseconds(500))
+            guard await send(.init(.status)) else { break }
+            if reply?.error != nil { return false }
+        }
+        // It answers no more; the process itself ends right after.
+        for _ in 0..<40 where process != nil { try? await Task.sleep(for: .milliseconds(250)) }
+        return process == nil && reply == nil
+    }
+
     func changeDriver(_ change: () -> Void) {
-        guard !removingAgent, process == nil, agent.status != .enabled else { return }
+        guard !usesDriver else { return }
         guard AgentShutdown.activity() == .idle else {
-            state = .failed("Could not confirm that all iSCSI disks and clients have been removed.")
+            problem = String(localized: "A disk or a program is still using the driver.")
             return
         }
+        problem = nil
         change()
     }
 }

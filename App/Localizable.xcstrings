@@ -1,0 +1,1069 @@
+{
+  "sourceLanguage": "en",
+  "strings": {
+    "A disk or a program is still using the driver.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Un disco o un programa sigue usando el controlador."
+          }
+        }
+      }
+    },
+    "A file or program is using the disk. Close it and try again.": {
+      "extractionState": "manual",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Un archivo o programa está usando el disco. Ciérralo y vuelve a intentarlo."
+          }
+        }
+      }
+    },
+    "A target is still connecting or disconnecting. Try again.": {
+      "extractionState": "manual",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Un target aún se está conectando o desconectando. Vuelve a intentarlo."
+          }
+        }
+      }
+    },
+    "Accept This Disk": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Aceptar este disco"
+          }
+        }
+      }
+    },
+    "Accept This Disk…": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Aceptar este disco…"
+          }
+        }
+      }
+    },
+    "Accept the disk now at %@?": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "¿Aceptar el disco que hay ahora en %@?"
+          }
+        }
+      }
+    },
+    "Add": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Añadir"
+          }
+        }
+      }
+    },
+    "Add Target…": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Añadir target…"
+          }
+        }
+      }
+    },
+    "Add a LUN of your NAS to use it as a disk of this Mac.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Añade un LUN de tu NAS para usarlo como un disco de este Mac."
+          }
+        }
+      }
+    },
+    "Allow Writing": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Permitir escritura"
+          }
+        }
+      }
+    },
+    "Allow iSCSIKit in System Settings › Login Items…": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Permitir iSCSIKit en Ajustes del Sistema › Ítems de inicio…"
+          }
+        }
+      }
+    },
+    "Allow writing": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Permitir escritura"
+          }
+        }
+      }
+    },
+    "Allow writing to %@?": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "¿Permitir la escritura en %@?"
+          }
+        }
+      }
+    },
+    "Approve the driver in System Settings › General › Login Items & Extensions": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Aprueba el controlador en Ajustes del Sistema › General › Ítems de inicio y extensiones"
+          }
+        }
+      }
+    },
+    "Background process": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Proceso en segundo plano"
+          }
+        }
+      }
+    },
+    "CHAP user and password (optional)": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Usuario y contraseña CHAP (opcional)"
+          }
+        }
+      }
+    },
+    "Cancel": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cancelar"
+          }
+        }
+      }
+    },
+    "Connect": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Conectar"
+          }
+        }
+      }
+    },
+    "Connect %@": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Conectar %@"
+          }
+        }
+      }
+    },
+    "Connect All": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Conectar todos"
+          }
+        }
+      }
+    },
+    "Connect at login": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Conectar al iniciar sesión"
+          }
+        }
+      }
+    },
+    "Connected": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Conectado"
+          }
+        }
+      }
+    },
+    "Connected, read only": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Conectado, solo lectura"
+          }
+        }
+      }
+    },
+    "Connecting…": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Conectando…"
+          }
+        }
+      }
+    },
+    "Connection lost. Trying again…": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Conexión perdida. Reintentando…"
+          }
+        }
+      }
+    },
+    "Different disk or size than before: read only": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No es el mismo disco o tamaño de antes: solo lectura"
+          }
+        }
+      }
+    },
+    "Disconnect": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Desconectar"
+          }
+        }
+      }
+    },
+    "Disconnect %@": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Desconectar %@"
+          }
+        }
+      }
+    },
+    "Disconnect All": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Desconectar todos"
+          }
+        }
+      }
+    },
+    "Disconnect all targets and turn off “Connect at login” before changing the driver.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Desconecta todos los targets y desactiva «Conectar al iniciar sesión» antes de cambiar el controlador."
+          }
+        }
+      }
+    },
+    "Disconnect the target to change this. Needs macOS 27.3 or later.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Desconecta el target para cambiarlo. Requiere macOS 27.3 o posterior."
+          }
+        }
+      }
+    },
+    "Disconnected": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Desconectado"
+          }
+        }
+      }
+    },
+    "Disconnecting the disks first…": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Desconectando antes los discos…"
+          }
+        }
+      }
+    },
+    "Disconnecting…": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Desconectando…"
+          }
+        }
+      }
+    },
+    "Disk": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Disco"
+          }
+        }
+      }
+    },
+    "Driver": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Controlador"
+          }
+        }
+      }
+    },
+    "Driver active": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Controlador activo"
+          }
+        }
+      }
+    },
+    "Driver not installed": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Controlador sin instalar"
+          }
+        }
+      }
+    },
+    "Driver removed": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Controlador eliminado"
+          }
+        }
+      }
+    },
+    "Driver removed. macOS unloads it at the next restart, and System Settings lists it until then.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Controlador eliminado. macOS lo descarga en el próximo reinicio; hasta entonces sigue en Ajustes del Sistema."
+          }
+        }
+      }
+    },
+    "Find Targets": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Buscar targets"
+          }
+        }
+      }
+    },
+    "For development: the iscsikitd binary to use. It does not affect “Connect at login”.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Para desarrollo: el binario iscsikitd que se usa. No afecta a «Conectar al iniciar sesión»."
+          }
+        }
+      }
+    },
+    "In Finder: %@": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "En el Finder: %@"
+          }
+        }
+      }
+    },
+    "Install Driver": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Instalar controlador"
+          }
+        }
+      }
+    },
+    "Installing the driver…": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Instalando el controlador…"
+          }
+        }
+      }
+    },
+    "It stays disconnected until you connect it again, also after a restart.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sigue desconectado hasta que lo conectes de nuevo, también tras reiniciar."
+          }
+        }
+      }
+    },
+    "Its disk is still in use from an earlier connection. Eject it and try again.": {
+      "extractionState": "manual",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Su disco sigue en uso por una conexión anterior. Expúlsalo y vuelve a intentarlo."
+          }
+        }
+      }
+    },
+    "Its password is not in the Keychain. Remove the target and add it again.": {
+      "extractionState": "manual",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Su contraseña no está en el Llavero. Elimina el target y añádelo de nuevo."
+          }
+        }
+      }
+    },
+    "LUN": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "LUN"
+          }
+        }
+      }
+    },
+    "Log In": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Iniciar sesión"
+          }
+        }
+      }
+    },
+    "More": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Más"
+          }
+        }
+      }
+    },
+    "More options for %@": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Más opciones de %@"
+          }
+        }
+      }
+    },
+    "NAS address": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dirección del NAS"
+          }
+        }
+      }
+    },
+    "Name": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nombre"
+          }
+        }
+      }
+    },
+    "No Targets": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sin targets"
+          }
+        }
+      }
+    },
+    "No more targets can be connected at once.": {
+      "extractionState": "manual",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se pueden conectar más targets a la vez."
+          }
+        }
+      }
+    },
+    "No volume mounted. In Disk Utility: %@": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ningún volumen montado. En Utilidad de Discos: %@"
+          }
+        }
+      }
+    },
+    "Not connected. Trying again…": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sin conexión. Reintentando…"
+          }
+        }
+      }
+    },
+    "Password": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Contraseña"
+          }
+        }
+      }
+    },
+    "Remove": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Eliminar"
+          }
+        }
+      }
+    },
+    "Remove %@ from the list?": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "¿Eliminar %@ de la lista?"
+          }
+        }
+      }
+    },
+    "Remove Driver": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Eliminar controlador"
+          }
+        }
+      }
+    },
+    "Remove…": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Eliminar…"
+          }
+        }
+      }
+    },
+    "Restart Connections": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reiniciar conexiones"
+          }
+        }
+      }
+    },
+    "Restart the connections?": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "¿Reiniciar las conexiones?"
+          }
+        }
+      }
+    },
+    "Show %@ in Finder": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mostrar %@ en el Finder"
+          }
+        }
+      }
+    },
+    "Show Logs in Finder": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mostrar los registros en el Finder"
+          }
+        }
+      }
+    },
+    "Stop Trying": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dejar de reintentar"
+          }
+        }
+      }
+    },
+    "Target password": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Contraseña del target"
+          }
+        }
+      }
+    },
+    "Target user": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Usuario del target"
+          }
+        }
+      }
+    },
+    "Targets": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Targets"
+          }
+        }
+      }
+    },
+    "That NAS offers no targets to this Mac.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ese NAS no ofrece ningún target a este Mac."
+          }
+        }
+      }
+    },
+    "The LUN at this address was replaced or resized since iSCSIKit first saw it. Accept it only if you made that change. Then connect again to write to it.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El LUN de esta dirección se ha sustituido o ha cambiado de tamaño desde que iSCSIKit lo vio por primera vez. Acéptalo solo si el cambio es tuyo. Después, vuelve a conectar para escribir en él."
+          }
+        }
+      }
+    },
+    "The NAS asks for a password to list its targets. Enter the full iscsi:// address instead.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El NAS pide una contraseña para listar sus targets. Escribe la dirección iscsi:// completa."
+          }
+        }
+      }
+    },
+    "The NAS did not answer.": {
+      "extractionState": "manual",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El NAS no ha respondido."
+          }
+        }
+      }
+    },
+    "The address of %@ is not valid.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La dirección de %@ no es válida."
+          }
+        }
+      }
+    },
+    "The background process is missing: %@": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Falta el proceso en segundo plano: %@"
+          }
+        }
+      }
+    },
+    "The background process stopped: %@": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El proceso en segundo plano se ha detenido: %@"
+          }
+        }
+      }
+    },
+    "The connection did not close in time. Try again.": {
+      "extractionState": "manual",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La conexión no se ha cerrado a tiempo. Vuelve a intentarlo."
+          }
+        }
+      }
+    },
+    "The data on the NAS is not touched. The password saved for it is deleted from this Mac.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Los datos del NAS no se tocan. La contraseña guardada se borra de este Mac."
+          }
+        }
+      }
+    },
+    "The disk could not be confirmed. %@": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se ha podido aceptar el disco. %@"
+          }
+        }
+      }
+    },
+    "The disks could not be disconnected. Close the files in use on them and try again.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se han podido desconectar los discos. Cierra los archivos en uso y vuelve a intentarlo."
+          }
+        }
+      }
+    },
+    "The name or IP address of the NAS, or a full iscsi:// address.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El nombre o la dirección IP del NAS, o una dirección iscsi:// completa."
+          }
+        }
+      }
+    },
+    "The password of %@ is still in the Keychain. %@": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La contraseña de %1$@ sigue en el Llavero. %2$@"
+          }
+        }
+      }
+    },
+    "The password of %@ is still stored unencrypted. %@": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La contraseña de %1$@ sigue guardada sin cifrar. %2$@"
+          }
+        }
+      }
+    },
+    "The password of %@ is still stored unencrypted: the daemon config cannot be read.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La contraseña de %@ sigue guardada sin cifrar: no se puede leer la configuración."
+          }
+        }
+      }
+    },
+    "The record of known disks cannot be read. %@": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se puede leer el registro de discos conocidos. %@"
+          }
+        }
+      }
+    },
+    "The target also identifies itself (mutual CHAP)": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El target también se identifica (CHAP mutuo)"
+          }
+        }
+      }
+    },
+    "The target did not answer in time. Check its address and the network.": {
+      "extractionState": "manual",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El target no ha respondido a tiempo. Comprueba su dirección y la red."
+          }
+        }
+      }
+    },
+    "The target does not accept the connection. Check that it is on, its address and port, and the user and password.": {
+      "extractionState": "manual",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El target no acepta la conexión. Comprueba que está encendido, su dirección y puerto, y el usuario y la contraseña."
+          }
+        }
+      }
+    },
+    "The target does not answer and has mounted volumes. Try again when it is back.": {
+      "extractionState": "manual",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El target no responde y tiene volúmenes montados. Vuelve a intentarlo cuando esté disponible."
+          }
+        }
+      }
+    },
+    "The target list could not be saved. %@": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se ha podido guardar la lista de targets. %@"
+          }
+        }
+      }
+    },
+    "The target refused the user or password.": {
+      "extractionState": "manual",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El target ha rechazado el usuario o la contraseña."
+          }
+        }
+      }
+    },
+    "The target was not added because its password could not be stored. %@": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se ha añadido el target porque no se ha podido guardar su contraseña. %@"
+          }
+        }
+      }
+    },
+    "This LUN is already in your list.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Este LUN ya está en tu lista."
+          }
+        }
+      }
+    },
+    "This target asks for a user and password (CHAP)": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Este target pide usuario y contraseña (CHAP)"
+          }
+        }
+      }
+    },
+    "This target has no disk that is ready.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Este target no tiene ningún disco listo."
+          }
+        }
+      }
+    },
+    "To connect at login, iSCSIKit has to disconnect the disks in use now and connect them again.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Para conectar al iniciar sesión, iSCSIKit tiene que desconectar los discos en uso y volver a conectarlos."
+          }
+        }
+      }
+    },
+    "Troubleshooting": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Solución de problemas"
+          }
+        }
+      }
+    },
+    "Use the Included One": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Usar el incluido"
+          }
+        }
+      }
+    },
+    "Use this only if no other computer uses this LUN: connecting can interrupt their commands, and writing from two computers damages the data.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Úsalo solo si ningún otro ordenador usa este LUN: al conectar se pueden interrumpir sus operaciones, y escribir desde dos ordenadores daña los datos."
+          }
+        }
+      }
+    },
+    "User": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Usuario"
+          }
+        }
+      }
+    },
+    "Your targets connect when you log in, without opening the app. The ones you disconnect stay disconnected.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tus targets se conectan al iniciar sesión, sin abrir la app. Los que desconectes siguen desconectados."
+          }
+        }
+      }
+    },
+    "macOS did not let go of the disk. Try again, or restart the Mac.": {
+      "extractionState": "manual",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "macOS no ha soltado el disco. Vuelve a intentarlo o reinicia el Mac."
+          }
+        }
+      }
+    },
+    "macOS is still working with the disk. Try again.": {
+      "extractionState": "manual",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "macOS sigue trabajando con el disco. Vuelve a intentarlo."
+          }
+        }
+      }
+    }
+  },
+  "version": "1.0"
+}

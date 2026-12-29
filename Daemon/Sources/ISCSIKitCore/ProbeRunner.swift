@@ -17,9 +17,10 @@ extension Probe {
             if let target = request.target {
                 try initiator.logIn(portal: request.portal, target: target, chap: chap, targetChap: mutual)
                 defer { initiator.disconnect() }
+                _ = initiator.isReady(lun: 0)  // some targets answer REPORT LUNS with that too
                 reply.luns = try initiator.luns().compactMap { number in
                     // Not every LUN is a disk that is ready.
-                    guard let capacity = try? initiator.readCapacity(lun: number) else { return nil }
+                    guard initiator.isReady(lun: number), let capacity = try? initiator.readCapacity(lun: number) else { return nil }
                     return LUN(number: number, model: (try? initiator.inquiry(lun: number)) ?? "", bytes: capacity.bytes)
                 }
             } else {
@@ -36,7 +37,7 @@ extension Probe {
 
 extension Initiator {
     func setLoginTimeout(_ seconds: Int32) throws {
-        try check(iscsi_set_timeout(context, seconds))
+        try setTimeout(seconds)
         iscsi_set_noautoreconnect(context, 1)
     }
 
@@ -48,24 +49,29 @@ extension Initiator {
             try check(iscsi_set_target_username_pwd(context, targetChap.username, targetChap.password))
         }
         if let chap { try check(iscsi_set_initiator_username_pwd(context, chap.username, chap.password)) }
-        try check(iscsi_connect_sync(context, portal))
+        try wait { iscsi_connect_async(context, portal, $0, $1) }
         // The portal answered: closing now means it does not want us.
-        guard iscsi_login_sync(context) == 0 else {
-            let error = lastError()
-            if case .libiscsi(let text) = error, !text.hasPrefix("The target does not accept") { throw error }
-            throw ISCSIError.refused
+        do { try wait { iscsi_login_async(context, $0, $1) } } catch ISCSIError.libiscsi(let text)
+            where text.hasPrefix("The target does not accept") { throw ISCSIError.refused }
+    }
+
+    /// The first commands to a LUN only return what happened to it before the
+    /// login (unit attention), one event each.
+    func isReady(lun: Int32) -> Bool {
+        for _ in 0..<10 {
+            guard let result = try? execute(lun: lun, cdb: Data(count: 6), direction: .none, transferLength: 0) else {
+                return false
+            }
+            if result.status == 0 { return true }
+            guard result.sense.count > 2, result.sense[2] & 0x0F == 0x06 else { return false }
         }
+        return false
     }
 
     /// REPORT LUNS.
     func luns() throws -> [Int32] {
-        guard let task = iscsi_reportluns_sync(context, 0, 8 + 256 * 8) else { throw lastError() }
-        defer { scsi_free_scsi_task(task) }
-        guard task.pointee.status == SCSI_STATUS_GOOD.rawValue, let base = task.pointee.datain.data else {
-            throw lastError()
-        }
-        let data = UnsafeRawBufferPointer(start: base, count: Int(task.pointee.datain.size))
-        return Self.lunNumbers(Data(data))
+        // Up to 256 LUNs.
+        Self.lunNumbers(try query(lun: 0, cdb: [0xA0, 0, 0, 0, 0, 0, 0, 0, 0x08, 0x08, 0, 0], length: 8 + 256 * 8))
     }
 
     /// Single-level addresses only (SAM-5, 4.7): peripheral device and flat space.

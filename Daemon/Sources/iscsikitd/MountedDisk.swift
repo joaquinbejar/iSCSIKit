@@ -35,6 +35,8 @@ enum MountedDisk {
                                            &iterator) == KERN_SUCCESS else {
             throw ISCSIError.libiscsi("cannot enumerate SCSI devices")
         }
+        // No SCSI device at all: there is no iterator, and 0 is not a valid one.
+        guard iterator != 0 else { return result }
         defer { IOObjectRelease(iterator) }
         while case let device = IOIteratorNext(iterator), device != 0 {
             defer { IOObjectRelease(device) }

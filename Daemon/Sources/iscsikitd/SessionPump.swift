@@ -509,6 +509,10 @@ final class SessionPump: @unchecked Sendable {
 
     /// diskutil and the registry name partitions; the app shows this instead.
     private static func plain(_ reason: String) -> String {
+        guard !reason.hasPrefix("cannot verify mounted volumes") else {
+            logError(reason)
+            return "macOS is still working with the disk. Try again."
+        }
         guard reason.contains("could not be unmounted") || reason.contains("is in use")
                 || reason.contains("still in use") else { return reason }
         logError(reason)
