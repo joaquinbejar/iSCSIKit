@@ -64,6 +64,110 @@ final class LiveSessionTests: XCTestCase, @unchecked Sendable {
         initiator.disconnect()
     }
 
+    func testFindingTargetsAndLUNs() throws {
+        let portal = "127.0.0.1:\(events("port")[0])"
+        let found = Probe.run(.init(portal: portal))
+        XCTAssertEqual(found.targets, ["iqn.test:b.last", "iqn.test:t"])
+        XCTAssertNil(found.error)
+        XCTAssertEqual(found.targets.map(Probe.shortName), ["last", "t"])
+        let inside = Probe.run(.init(portal: portal, target: "iqn.test:t"))
+        XCTAssertEqual(inside.luns, [.init(number: 0, model: "FAKE TARGET", bytes: 2 << 20)])
+        XCTAssertEqual(lock.withLock { log.filter { $0 == "reset" }.count }, 1, "only the one of this test's own session")
+
+        tearDown()
+        forget()
+        try launch(["--power-on", "--chap", "me", "made-up-pass1"],
+                   chap: .init(username: "me", password: "made-up-pass1"))
+        var closed = Probe.Request(portal: "127.0.0.1:\(events("port")[0])", target: "iqn.test:t")
+        XCTAssertTrue(Probe.run(closed).refused, "\(Probe.run(closed))")
+        closed.username = "me"
+        closed.secrets.password = "another-pass1"
+        XCTAssertTrue(Probe.run(closed).refused, "\(Probe.run(closed))")
+        closed.secrets.password = "made-up-pass1"
+        XCTAssertEqual(Probe.run(closed).luns.count, 1)
+
+        tearDown()
+        let down = Probe.run(.init(portal: closed.portal))
+        XCTAssertTrue(down.error?.contains("does not accept the connection") == true, down.error ?? "")
+        forget()
+        try launch()  // for tearDown
+    }
+
+    /// Whatever listens there, and wherever it hangs up, the answer is an error.
+    func testAServerThatIsNotISCSI() throws {
+        for (reply, afterLogin) in [("", false), ("HTTP/1.1 400 Bad Request\r\n\r\n", false), ("", true)] {
+            let server = Process(), output = Pipe()
+            server.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+            server.arguments = ["-u", "-c", """
+                import socket, sys
+                s = socket.create_server(("127.0.0.1", 0)); print(s.getsockname()[1])
+                while True:
+                    c, _ = s.accept(); c.settimeout(5)
+                    try:
+                        h = c.recv(65536)
+                        if \(afterLogin ? "True" : "False"):  # accept the login; the first command gets no answer
+                            c.sendall(bytes([0x23, 0x87, 0, 0]) + bytes(4) + h[8:14] + b"\\0\\1" + h[16:20] + bytes(4)
+                                      + bytes(4) + h[24:28] + h[24:27] + b"\\xff" + bytes(12))
+                            c.recv(65536)
+                        else:
+                            c.sendall(bytes.fromhex("\(Data(reply.utf8).map { String(format: "%02x", $0) }.joined())"))
+                    except OSError: pass
+                    c.close()
+                """]
+            server.standardOutput = output
+            try server.run()
+            defer { server.terminate() }
+            let port = String(decoding: output.fileHandleForReading.availableData, as: UTF8.self)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            for target in [nil, "iqn.test:t"] {
+                let answer = Probe.run(.init(portal: "127.0.0.1:\(port)", target: target))
+                XCTAssertTrue(answer.refused || answer.error != nil, "\(answer)")
+                XCTAssertEqual(answer.targets, [])
+                XCTAssertEqual(answer.luns, [])
+            }
+            let url = Initiator.TargetURL(portal: "127.0.0.1:\(port)", target: "iqn.test:t", lun: 0, chap: nil, targetChap: nil)
+            for _ in 0..<5 {
+                let transport = LibiscsiTransport(url: url, queue: queue, endEarlierCommands: true)
+                XCTAssertThrowsError(try queue.sync { try transport.login() })
+                queue.sync { transport.close() }
+            }
+        }
+    }
+
+    /// The target goes away at every point of the login, one after another.
+    func testConnectionLostAtEveryStepOfTheLogin() throws {
+        tearDown()
+        forget()
+        let server = Process(), output = Pipe()
+        server.executableURL = target.executableURL
+        server.arguments = target.arguments! + ["--cut", "40"]
+        server.standardOutput = output
+        try server.run()
+        defer { server.terminate() }
+        let first = String(decoding: output.fileHandleForReading.availableData, as: UTF8.self)
+        let port = first.split(whereSeparator: \.isWhitespace)[1]
+        let url = Initiator.TargetURL(portal: "127.0.0.1:\(port)", target: "iqn.test:t", lun: 0, chap: nil, targetChap: nil)
+        var failed = 0, worked = false
+        while !worked, failed < 200 {
+            let transport = LibiscsiTransport(url: url, queue: queue, endEarlierCommands: true) {
+                _ = try $0.identity(of: url, capacity: try $0.readCapacity(lun: 0))
+            }
+            do { try queue.sync { try transport.login() }; worked = true } catch { failed += 1 }
+            queue.sync { transport.close() }
+        }
+        XCTAssertTrue(worked)
+        XCTAssertGreaterThan(failed, 15)
+    }
+
+    func testLUNNumbers() {
+        func list(_ entries: [[UInt8]]) -> [Int32] {
+            Initiator.lunNumbers(Data([0, 0, 0, UInt8(entries.count * 8), 0, 0, 0, 0] + entries.flatMap { $0 + [0, 0, 0, 0, 0, 0] }))
+        }
+        XCTAssertEqual(list([[0, 0], [0, 7], [0x41, 0x02], [0xC1, 0x01]]), [0, 7, 258])  // the last is a well-known LUN
+        XCTAssertEqual(Initiator.lunNumbers(Data([0, 0, 0, 64, 0, 0, 0, 0])), [], "cut short")
+        XCTAssertEqual(Initiator.lunNumbers(Data()), [])
+    }
+
     func testCHAP() throws {
         let mine = CHAPCredentials(username: "me", password: "s3%cr/et-made-up")
         let theirs = CHAPCredentials(username: "nas", password: "m1rr@r-made-up")
@@ -354,5 +458,24 @@ final class LiveSessionTests: XCTestCase, @unchecked Sendable {
         }
         for s in all { XCTAssertNotNil(outcome(s), "seq \(s) not reported exactly once") }
         XCTAssertEqual(Set(events("login")).count, 1)
+    }
+
+    /// Whoever comes back just as a login runs out of time finds the login's
+    /// answer and its deadline together.
+    func testATargetThatFreezesUnderLoad() {
+        for seconds in [2, 4.8, 7] { freeze(for: seconds) }
+        guard case .answered? = outcome(submit(lba: 0, write: 4)) else { return XCTFail("no answer") }
+        assertData(submit(lba: 0), 4)
+    }
+
+    private func freeze(for seconds: Double) {
+        func write() -> [UInt64] { (0..<200).map { submit(lba: UInt64($0 % 30) * 32, write: 1, timeout: 60_000) } }
+        let before = write()
+        target.suspend()
+        let during = write()
+        queue.async { self.worker.reset("test") }
+        Thread.sleep(forTimeInterval: seconds)
+        target.resume()
+        for s in before + during { XCTAssertNotNil(outcome(s, 40), "seq \(s) not reported exactly once") }
     }
 }

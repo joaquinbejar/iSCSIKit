@@ -96,7 +96,7 @@ final class TargetStore: ObservableObject {
         }
         if found != TargetSecrets() {
             do { try secrets.save(found, target.id) } catch {
-                problem = "The target was not added because its password could not be stored. \(error)"
+                problem = String(localized: "The target was not added because its password could not be stored. \(String(describing: error))")
                 return false
             }
             target.secretsInKeychain = true
@@ -112,7 +112,7 @@ final class TargetStore: ObservableObject {
         save()
         guard target.secretsInKeychain == true else { return }
         do { try secrets.delete(target.id) } catch {
-            problem = "The password of \(target.name) is still in the Keychain. \(error)"
+            problem = String(localized: "The password of \(target.name) is still in the Keychain. \(String(describing: error))")
         }
     }
 
@@ -132,7 +132,7 @@ final class TargetStore: ObservableObject {
 
     func reloadKnownDisks() {
         do { knownDisks = try KnownDisks.load(from: KnownDisks.path(besides: path)) } catch {
-            problem = "The record of known disks cannot be read. \(error.localizedDescription)"
+            problem = String(localized: "The record of known disks cannot be read. \(error.localizedDescription)")
         }
     }
 
@@ -149,7 +149,7 @@ final class TargetStore: ObservableObject {
             try changed.save(to: KnownDisks.path(besides: path))
             knownDisks = changed
         } catch {
-            problem = "The disk could not be confirmed. \(error.localizedDescription)"
+            problem = String(localized: "The disk could not be confirmed. \(error.localizedDescription)")
         }
     }
 
@@ -178,7 +178,7 @@ final class TargetStore: ObservableObject {
                 try secrets.save(found, new.id)
                 guard try secrets.load(new.id) == found else { throw CocoaError(.fileReadCorruptFile) }
             } catch {
-                problem = "The password of \(old.name) is still stored unencrypted. \(error)"
+                problem = String(localized: "The password of \(old.name) is still stored unencrypted. \(String(describing: error))")
                 continue
             }
             new.secretsInKeychain = true
@@ -194,7 +194,7 @@ final class TargetStore: ObservableObject {
     private func replaceInConfig(_ old: ISCSITarget, with new: ISCSITarget) -> Bool {
         guard FileManager.default.fileExists(atPath: path.path) else { return true }
         guard var root = readConfig(), var entries = root["targets"] as? [[String: Any]] else {
-            problem = "The password of \(old.name) is still stored unencrypted: the daemon config cannot be read."
+            problem = String(localized: "The password of \(old.name) is still stored unencrypted: the daemon config cannot be read.")
             return false
         }
         do {
@@ -208,7 +208,7 @@ final class TargetStore: ObservableObject {
             try writeConfig(root)
             return true
         } catch {
-            problem = "The password of \(old.name) is still stored unencrypted. \(error.localizedDescription)"
+            problem = String(localized: "The password of \(old.name) is still stored unencrypted. \(error.localizedDescription)")
             return false
         }
     }
@@ -221,7 +221,7 @@ final class TargetStore: ObservableObject {
             root["targets"] = try targets.map(Self.entry)
             try writeConfig(root)
         } catch {
-            problem = "The target list could not be saved. \(error.localizedDescription)"
+            problem = String(localized: "The target list could not be saved. \(error.localizedDescription)")
         }
     }
 

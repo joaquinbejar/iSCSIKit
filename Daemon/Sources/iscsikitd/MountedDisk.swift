@@ -35,6 +35,8 @@ enum MountedDisk {
                                            &iterator) == KERN_SUCCESS else {
             throw ISCSIError.libiscsi("cannot enumerate SCSI devices")
         }
+        // No SCSI device at all: there is no iterator, and 0 is not a valid one.
+        guard iterator != 0 else { return result }
         defer { IOObjectRelease(iterator) }
         while case let device = IOIteratorNext(iterator), device != 0 {
             defer { IOObjectRelease(device) }
@@ -83,8 +85,17 @@ enum MountedDisk {
         return result
     }
 
+    /// Any device that comes or goes meanwhile spoils an enumeration.
+    private static func settledSnapshot(targets: Set<UInt64>) throws -> [VolumeShutdown.Media] {
+        for _ in 0..<20 {
+            if let result = try? snapshot(targets: targets) { return result }
+            usleep(150_000)
+        }
+        return try snapshot(targets: targets)
+    }
+
     static func prepare(targets: Set<UInt64>, unreachable: (Set<UInt64>) -> String?) -> String? {
-        VolumeShutdown.prepare(snapshot: { try snapshot(targets: targets) },
+        VolumeShutdown.prepare(snapshot: { try settledSnapshot(targets: targets) },
                                unreachable: unreachable,
                                unmount: { diskutil(["unmountDisk", $0], timeout: $1) },
                                restore: { volume, timeout in

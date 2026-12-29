@@ -1,0 +1,22 @@
+{
+  "sourceLanguage": "en",
+  "version": "1.0",
+  "strings": {
+    "NSLocalNetworkUsageDescription": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "iSCSIKit connects to iSCSI targets on your local network to present their storage as disks."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "iSCSIKit se conecta a los targets iSCSI de tu red local para mostrar su almacenamiento como discos."
+          }
+        }
+      }
+    }
+  }
+}

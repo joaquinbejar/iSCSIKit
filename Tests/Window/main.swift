@@ -1,0 +1,125 @@
+// Renders the app's windows with made-up targets and uses the sheet that adds
+// one, against fake targets on this Mac. No driver, no Keychain, no user files.
+//
+// usage: window DIR LANGUAGE HELPER PORT CHAP_PORT   (PNGs go to DIR)
+import SwiftUI
+
+@MainActor func tree(_ v: NSView, _ d: Int = 0) -> [(Int, NSView)] { [(d, v)] + v.subviews.flatMap { tree($0, d + 1) } }
+@MainActor func pump(_ s: Double) { RunLoop.main.run(until: Date() + s) }
+@MainActor func shot(_ w: NSWindow, _ name: String) {
+    let v = w.contentView!; v.layoutSubtreeIfNeeded()
+    let r = v.bitmapImageRepForCachingDisplay(in: v.bounds)!; v.cacheDisplay(in: v.bounds, to: r)
+    try! r.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: CommandLine.arguments[1] + "/\(name).png"))
+}
+@MainActor func window(_ v: some View, _ look: NSAppearance.Name, _ size: NSSize) -> NSWindow {
+    let w = NSWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: [.titled], backing: .buffered, defer: false)
+    w.appearance = NSAppearance(named: look)
+    w.contentView = NSHostingView(rootView: v.background(Color(nsColor: .windowBackgroundColor))); w.contentView!.layoutSubtreeIfNeeded(); pump(1)
+    for _ in 0..<10 where ax(w.contentView!).allSatisfy({ label($0.1).isEmpty }) { askForAccessibility(); pump(0.5) }
+    return w
+}
+@MainActor func type(_ w: NSWindow, _ f: NSTextField, _ s: String, enter: Bool = false) {
+    w.makeFirstResponder(f); let e = f.currentEditor() as! NSTextView; e.selectAll(nil); e.insertText(s, replacementRange: e.selectedRange()); pump(0.3)
+    if enter { e.insertNewline(nil) }
+}
+@MainActor func get(_ o: NSObject, _ name: String) -> Any? {
+    let k = NSSelectorFromString(name); return o.responds(to: k) ? o.perform(k)?.takeUnretainedValue() : nil
+}
+@MainActor func ax(_ e: Any, _ d: Int = 0) -> [(Int, NSObject)] {
+    guard let o = e as? NSObject, d < 40 else { return [] }
+    var inside = (get(o, "accessibilityChildren") as? [Any]) ?? []
+    // Rows of a List: the table leaves them out while it is not on screen.
+    if let table = o as? NSTableView { inside += (0..<table.numberOfRows).compactMap { table.view(atColumn: 0, row: $0, makeIfNecessary: true) } }
+    if inside.isEmpty, let view = o as? NSView { inside = view.subviews }
+    return [(d, o)] + inside.flatMap { ax($0, d + 1) }
+}
+@MainActor func label(_ o: NSObject) -> String {
+    ["accessibilityLabel", "accessibilityTitle", "accessibilityValue"].compactMap { get(o, $0).map { "\($0)" } }.joined(separator: "|")
+}
+@MainActor func press(_ w: NSWindow, _ text: String) {
+    let k = NSSelectorFromString("accessibilityPerformPress")
+    for (_, o) in ax(w.contentView!) where label(o).contains(text) && o.responds(to: k) {
+        typealias F = @convention(c) (NSObject, Selector) -> Bool
+        if unsafeBitCast(o.method(for: k), to: F.self)(o, k) { print("pressed", text); pump(0.5); return }
+    }
+    print("FAIL cannot press \(text): \(windowText())"); Result.failures += 1
+}
+@MainActor func shows(_ w: NSWindow, _ text: String) -> Bool { ax(w.contentView!).contains { label($0.1).contains(text) } }
+@MainActor func windowText() -> String {
+    NSApp.windows.last.map { ax($0.contentView!).map { label($0.1) }.filter { !$0.isEmpty }.joined(separator: " / ") } ?? ""
+}
+/// SwiftUI builds the accessibility tree only for somebody who asks, and a window may miss it.
+@MainActor func askForAccessibility() {
+    for value in [false, true] {
+        _ = NSApplication.shared.perform(NSSelectorFromString("accessibilitySetValue:forAttribute:"), with: value, with: "AXEnhancedUserInterface")
+    }
+}
+@MainActor func until(_ what: String, _ condition: () -> Bool) {
+    let end = Date() + 15
+    while Date() < end { if condition() { return }; pump(0.1) }
+    print("FAIL \(what): \(windowText())"); Result.failures += 1
+}
+@MainActor enum Result { static var failures = 0 }
+@MainActor func fields(_ w: NSWindow) -> [NSTextField] { tree(w.contentView!).compactMap { $0.1 as? NSTextField }.filter(\.isEditable) }
+MainActor.assumeIsolated {
+    setvbuf(stdout, nil, _IONBF, 0)
+    let app = NSApplication.shared; app.setActivationPolicy(.prohibited)
+    askForAccessibility()
+    let lang = CommandLine.arguments[2], helper = CommandLine.arguments[3], port = CommandLine.arguments[4]
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("iskui-\(getpid())"), path = dir.appendingPathComponent("targets.json")
+    let suite = "iskui-\(getpid())", d = UserDefaults(suiteName: suite)!
+    let secrets = SecretStore(save: { _, _ in }, load: { _ in nil }, delete: { _ in })
+    let store = TargetStore(path: path, defaults: d, secrets: secrets)
+    _ = store.add(name: "Backup", url: "iscsi://nas.example:3260/iqn.2026-01.com.example:storage.backup-volume-with-a-long-name/0")
+    _ = store.add(name: "Media", url: "iscsi://nas.example/iqn.2026-01.com.example:media/1"); store.setAllowsWrites(true, for: store.targets[1])
+    for n in ["Photos","Archive","Scratch"] { _ = store.add(name: n, url: "iscsi://nas.example/iqn.2026-01.com.example:\(n.lowercased())/0") }
+    func t(_ k: String, _ s: Control.State, _ p: String? = nil, _ w: Bool = false, _ v: [String] = []) -> Control.Target { var x = Control.Target(key: "iqn.2026-01.com.example:" + k, state: s, problem: p); x.writable = w; x.volumes = v; x.disk = "disk4"; return x }
+    let reply = Control.Reply(targets: [t("storage.backup-volume-with-a-long-name/0", .connected, "A file or program is using the disk. Close it and try again.", true, ["/Volumes/Backup"]), t("media/1", .disconnected), t("photos/0", .failed, "The target does not accept the connection. Check that it is on, its address and port, and the user and password."), t("archive/0", .reconnecting), t("scratch/0", .connected)])
+    var k = KnownDisks(); _ = k.recognize(1, at: "iqn.2026-01.com.example:media/1"); _ = k.recognize(2, at: "iqn.2026-01.com.example:media/1")
+    try! k.save(to: KnownDisks.path(besides: path)); store.reloadKnownDisks()
+    let daemon = DaemonController(config: path, daemonPath: helper, preview: reply)
+    let ext = ExtensionManager(); pump(0.5); ext.status = .activated
+    for (n, look) in [("light", NSAppearance.Name.aqua), ("dark", .darkAqua)] {
+        shot(window(ContentView(store: store, daemon: daemon).environmentObject(ext), look, NSSize(width: 680, height: 720)), "\(lang)-main-\(n)")
+    }
+    let empty = TargetStore(path: dir.appendingPathComponent("e/targets.json"), defaults: UserDefaults(suiteName: suite + "e")!, secrets: secrets)
+    let ext2 = ExtensionManager(); pump(0.5); ext2.status = .unknown
+    shot(window(ContentView(store: empty, daemon: DaemonController(config: path, daemonPath: helper, preview: Control.Reply())).environmentObject(ext2), .aqua, NSSize(width: 560, height: 380)), "\(lang)-empty")
+    shot(window(SettingsView(daemon: daemon).environmentObject(ext), .aqua, NSSize(width: 520, height: 420)), "\(lang)-settings")
+    let es = lang == "es", size = NSSize(width: 480, height: 540)
+    @MainActor func sheet() -> NSWindow { window(AddTargetView(store: empty, daemon: daemon), .aqua, size) }
+
+    let a = sheet()
+    type(a, fields(a)[0], "127.0.0.1:\(port)", enter: true)
+    until("targets listed") { shows(a, "iqn.test:b.last") }
+    press(a, "iqn.test:t")
+    until("disk shown") { shows(a, "FAKE TARGET") }
+    shot(a, "\(lang)-add")
+    press(a, es ? "Añadir" : "Add")
+    until("target added") { empty.targets.map(\.url) == ["iscsi://127.0.0.1:\(port)/iqn.test:t/0"] && empty.targets[0].name == "t" }
+
+    let b = sheet()
+    type(b, fields(b)[0], "127.0.0.1:\(CommandLine.arguments[5])"); press(b, es ? "Buscar" : "Find")
+    until("targets listed without a password") { shows(b, "iqn.test:b.last") }
+    press(b, "iqn.test:t")
+    until("asked for a password") { fields(b).count == 3 }
+    guard fields(b).count == 3 else { exit(1) }
+    type(b, fields(b)[1], "me"); type(b, fields(b)[2], "another-pass1", enter: true)
+    until("wrong password refused") { shows(b, es ? "ha rechazado" : "refused the user") }
+    shot(b, "\(lang)-refused")
+    type(b, fields(b)[2], "made-up-pass1"); press(b, es ? "Iniciar" : "Log In")
+    until("same LUN not added twice") { shows(b, es ? "ya está en tu lista" : "already in your list") }
+
+    let c = sheet()
+    type(c, fields(c)[0], "iscsi://127.0.0.1:\(port)/iqn.test:other/3")
+    press(c, es ? "Añadir" : "Add")
+    until("full address added") { empty.targets.last?.url == "iscsi://127.0.0.1:\(port)/iqn.test:other/3" }
+
+    let e = sheet()
+    type(e, fields(e)[0], "127.0.0.1:1", enter: true)
+    until("nobody there") { shows(e, es ? "no acepta la conexión" : "does not accept") }
+    shot(e, "\(lang)-unreachable")
+    d.removePersistentDomain(forName: suite); try? FileManager.default.removeItem(at: dir)
+    UserDefaults(suiteName: suite + "e")?.removePersistentDomain(forName: suite + "e")
+    exit(Result.failures == 0 ? 0 : 1)
+}

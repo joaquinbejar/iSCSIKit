@@ -25,6 +25,8 @@ parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.R
 parser.add_argument("--port", type=int, default=0)
 parser.add_argument("--mib", type=int, default=2)
 parser.add_argument("--control")
+parser.add_argument("--power-on", action="store_true", help="each session first hears of a power on")
+parser.add_argument("--cut", type=int, metavar="N", help="connection I is cut after sending I*N bytes")
 parser.add_argument("--refuse-reset", action="store_true", help="answer resets with 'not supported'")
 parser.add_argument("--chap", nargs="+", metavar="TEXT",
                     help="USER PASSWORD [OWN_USER OWN_PASSWORD]: refuse logins without them, and answer "
@@ -91,10 +93,16 @@ def receive(s, n):
     return data
 
 
+connections = 0
+
+
 class Connection:
     def __init__(self, s):
+        global connections
+        connections += 1
+        self.left = args.cut and args.cut * connections
         self.s, self.stat, self.cmd, self.silent = s, 1, 0, False
-        self.attention = resets  # resets already reported to this session
+        self.attention = resets - args.power_on  # resets already reported to this session
         self.pending = {}  # ITT -> write, at most one outstanding R2T per task
         self.recv_limit = 8192
         self.send_limit = 8192
@@ -108,7 +116,12 @@ class Connection:
         h += struct.pack(">IIIII", itt, ttt, self.stat, self.cmd, self.cmd + 64) + tail.ljust(12, b"\0")
         if count:
             self.stat += 1
-        self.s.sendall(h + data + b"\0" * (-len(data) % 4))
+        out = h + data + b"\0" * (-len(data) % 4)
+        if self.left is not None:
+            out, self.left = out[:self.left], self.left - len(out)
+        self.s.sendall(out)
+        if self.left is not None and self.left <= 0:
+            raise ConnectionError
 
     def authenticate(self, keys):
         """One step of CHAP with MD5 (RFC 7143, 12.1.3). None: refused."""
@@ -141,6 +154,8 @@ class Connection:
     def login(self, h, data):
         self.cmd = struct.unpack(">I", h[24:28])[0]
         answer = []
+        if b"SessionType=Discovery" in data:  # listing the targets is open, as in most NAS
+            self.authenticated = True
         if not self.authenticated:
             itt = struct.unpack(">I", h[16:20])[0]
             answer = self.authenticate(dict(item.split("=", 1) for item in data.decode().split("\0") if item))
@@ -337,6 +352,11 @@ class Connection:
                     self.data_out(h, data)
                 elif op == 0x02:
                     self.task_management(h)
+                elif op == 0x04:  # SendTargets
+                    self.cmd = struct.unpack(">I", h[24:28])[0] + (not h[0] & 0x40)
+                    here = "%s:%d,1" % self.s.getsockname()[:2]
+                    self.send(0x24, 0x80, struct.unpack(">I", h[16:20])[0], ttt=0xFFFFFFFF, data="".join(
+                        f"TargetName={name}\0TargetAddress={here}\0" for name in ("iqn.test:t", "iqn.test:b.last")).encode())
                 elif op == 0x00:
                     if not h[0] & 0x40:
                         self.cmd = struct.unpack(">I", h[24:28])[0] + 1

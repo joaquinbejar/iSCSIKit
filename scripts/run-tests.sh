@@ -23,9 +23,16 @@ target_store() {
         Tests/TargetStore/TargetStoreTests.swift \
         -o "$out/target-store" && "$out/target-store"
 }
+translations() {
+    mkdir "$out/texts" && swiftc -swift-version 6 -parse-as-library -wmo -module-name iSCSIKit \
+        -target arm64-apple-macos15.0 -emit-localized-strings -emit-localized-strings-path "$out/texts" \
+        App/*.swift Daemon/Sources/ISCSIKitCore/{TargetSecrets,KnownDisks,Control,Probe}.swift \
+        -c -o "$out/app.o" && python3 Tests/Translations/check_translations.py "$out/texts"
+}
+window() { mkdir "$out/window" && bash Tests/Window/run.sh "$out/window"; }
 daemon() { (cd Daemon && PKG_CONFIG_PATH=/opt/homebrew/lib/pkgconfig swift test); }
 
-suites=(task_table check_trace fake_target agent target_store daemon)
+suites=(task_table check_trace fake_target agent target_store translations window daemon)
 pids=()
 for s in "${suites[@]}"; do
     "$s" >"$out/$s.log" 2>&1 &
@@ -37,7 +44,8 @@ for i in "${!suites[@]}"; do
         echo "ok    ${suites[$i]}"
     else
         echo "FAIL  ${suites[$i]}"
-        tail -40 "$out/${suites[$i]}.log"
+        grep -E 'error:|FAIL' "$out/${suites[$i]}.log" | head -20
+        tail -20 "$out/${suites[$i]}.log"
         rc=1
     fi
 done

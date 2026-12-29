@@ -26,8 +26,7 @@ struct DaemonConfig: Codable {
             var secrets = TargetSecrets(mutualPassword: mutualPassword)
             if secretsInKeychain == true {
                 guard let id, let stored = try keychain(id) else {
-                    throw ISCSIError.libiscsi("no CHAP password in the Keychain for \(result.description): "
-                                              + "remove the target in the app and add it again")
+                    throw ISCSIError.libiscsi("Its password is not in the Keychain. Remove the target and add it again.")
                 }
                 secrets = stored
             }

@@ -59,7 +59,7 @@ public final class LibiscsiTransport: SCSITransport {
         try Self.discardOutputOnClose(fresh.fileDescriptor)
         try onLogin(fresh)
         if endEarlierCommands { try fresh.endEarlierCommands(lun: url.lun) }
-        try fresh.disableTimeout()
+        fresh.timeout = 0  // the worker owns the deadlines of its commands
         initiator = fresh
         try attach(fresh.fileDescriptor)
         update()

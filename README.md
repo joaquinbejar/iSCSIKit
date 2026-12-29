@@ -68,7 +68,8 @@ The [macOS 26 investigation](docs/WRITE-PATH-INVESTIGATION.md) covers the
 older controller path.
 
 - [x] Discovery, login, CHAP and mutual CHAP, multi-session, reconnection,
-      sleep/wake, configuration UI, launchd login agent
+      sleep/wake, launchd login agent
+- [x] App in English and Spanish that finds the targets of a NAS and their LUNs
 - [x] Dext ↔ daemon transport (async task notification, dequeue/complete)
       with an asynchronous pump: dozens of commands in flight per session
 - [x] Developer ID signing, notarization, DMG; entitlement model documented
@@ -92,13 +93,13 @@ older controller path.
 Download the notarized DMG from the
 [latest release](https://github.com/joaquinbejar/iSCSIKit/releases), drag
 iSCSIKit to Applications, launch it, click "Install Driver" and approve it in
-System Settings, then add your target and choose Connect. Targets are
-read only by default (see Status). `docs/SIGNING.md` explains how to verify
+System Settings. Choose **Add Target**, enter the address of your NAS, pick a
+target and choose Connect. Targets are read only by default (see Status). `docs/SIGNING.md` explains how to verify
 the signatures and entitlements of any build.
 
-Version 0.4.0 ships driver build 48, the same as 0.3.0. Its code is that of
-build 44. Before upgrading, choose **Disconnect All** and remove the login
-agent if you installed it.
+Version 0.5.0 ships driver build 48, the same as 0.3.0. Its code is that of
+build 44. Before upgrading, choose **Disconnect All** and turn off
+**Connect at login** (up to 0.4.0, remove the login agent).
 
 ## Performance
 
@@ -201,25 +202,26 @@ also resets each session.
 
 The app persists a target list and supervises the daemon for you:
 
-1. Add targets in the **Targets** panel (name, iSCSI URL and, if the target
-   asks for it, CHAP user and password). A target starts read only; turn on
-   **Allow writing** for it if no other computer uses that LUN.
-2. The app uses the bundled daemon by default. The **Daemon** panel also
-   accepts a development binary.
-3. **Connect** and **Disconnect** act on one target; the others go on. The
+1. **Add Target** lists the targets of the NAS at the address you enter and
+   the LUNs of the one you pick. It asks for a user and password (CHAP) only
+   if the target does. You can also enter a full `iscsi://` address. A target
+   starts read only; turn on **Allow writing** for it if no other computer
+   uses that LUN.
+2. **Connect** and **Disconnect** act on one target; the others go on. The
    app starts the daemon when it is needed and shows the state of each
    target. Disconnecting unmounts its volumes first; if one is busy, the
    target stays connected and the app says why. A target that cannot be
    reached is tried again by itself.
-4. **Install Login Agent** registers the bundled daemon as a launchd agent
+3. **Connect at login** registers the bundled daemon as a launchd agent
    (`SMAppService`): sessions survive quitting the app and reconnect at
    login. The agent runs `iscsikitd serve --config`, reading the same target
    list the app writes to
-   `~/Library/Application Support/iSCSIKit/targets.json`, and logs to `/tmp/iscsikitd.log`. **Remove Agent**
-   requests a clean shutdown. The app keeps the agent registered if a
-   disk stays busy or the driver still has a client. Close the files and
-   retry. Choose **Disconnect All** and remove the login agent before
-   replacing or removing the driver in the app.
+   `~/Library/Application Support/iSCSIKit/targets.json`, and logs to
+   `/tmp/iscsikitd.log`. Turning it on or off disconnects the disks first. If
+   one stays busy nothing changes: close its files and try again.
+4. The driver, the logs and the path of a development daemon are in
+   **Settings**. The driver can be replaced or removed only with every target
+   disconnected and **Connect at login** off.
 5. A target you disconnect stays disconnected at the next login. The others
    connect again.
 
