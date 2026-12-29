@@ -43,6 +43,16 @@
         }
       }
     },
+    "A text file with the state of the targets and the logs, to attach to a problem report. It includes the names and addresses of your targets, and no passwords.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Un archivo de texto con el estado de los targets y los registros, para adjuntarlo al informar de un problema. Incluye los nombres y direcciones de tus targets, y ninguna contraseña."
+          }
+        }
+      }
+    },
     "Accept This Disk": {
       "localizations": {
         "es": {
@@ -585,6 +595,26 @@
         }
       }
     },
+    "Look Now": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Buscar ahora"
+          }
+        }
+      }
+    },
+    "Look for a new version once a day": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Buscar una versión nueva una vez al día"
+          }
+        }
+      }
+    },
     "More": {
       "localizations": {
         "es": {
@@ -766,12 +796,32 @@
         }
       }
     },
+    "Save Diagnostics…": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Guardar diagnóstico…"
+          }
+        }
+      }
+    },
     "Show %@ in Finder": {
       "localizations": {
         "es": {
           "stringUnit": {
             "state": "translated",
             "value": "Mostrar %@ en el Finder"
+          }
+        }
+      }
+    },
+    "Show Download": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ver la descarga"
           }
         }
       }
@@ -944,6 +994,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "No se han podido desconectar los discos. Cierra los archivos en uso y vuelve a intentarlo."
+          }
+        }
+      }
+    },
+    "The latest version could not be found. Check your Internet connection.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se ha podido averiguar la última versión. Comprueba la conexión a Internet."
           }
         }
       }
@@ -1142,6 +1202,16 @@
         }
       }
     },
+    "Updates": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Actualizaciones"
+          }
+        }
+      }
+    },
     "Use the Included One": {
       "localizations": {
         "es": {
@@ -1172,12 +1242,32 @@
         }
       }
     },
+    "Version %@ is available": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La versión %@ está disponible"
+          }
+        }
+      }
+    },
     "Write": {
       "localizations": {
         "es": {
           "stringUnit": {
             "state": "translated",
             "value": "Escritura"
+          }
+        }
+      }
+    },
+    "You have the latest version.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tienes la última versión."
           }
         }
       }

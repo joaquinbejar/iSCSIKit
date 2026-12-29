@@ -71,6 +71,7 @@ older controller path.
       sleep/wake, launchd login agent
 - [x] App in English and Spanish that finds the targets of a NAS and their LUNs
 - [x] Speed, response time and reconnections of each disk
+- [x] Notice of new versions, and a diagnostics file for problem reports
 - [x] Dext ↔ daemon transport (async task notification, dequeue/complete)
       with an asynchronous pump: dozens of commands in flight per session
 - [x] Developer ID signing, notarization, DMG; entitlement model documented
@@ -98,7 +99,7 @@ System Settings. Choose **Add Target**, enter the address of your NAS, pick a
 target and choose Connect. Targets are read only by default (see Status). `docs/SIGNING.md` explains how to verify
 the signatures and entitlements of any build.
 
-Version 0.6.0 ships driver build 48, the same as 0.3.0. Its code is that of
+Version 0.7.0 ships driver build 48, the same as 0.3.0. Its code is that of
 build 44. Before upgrading, choose **Disconnect All** and turn off
 **Connect at login** (up to 0.4.0, remove the login agent).
 
@@ -224,6 +225,11 @@ The app persists a target list and supervises the daemon for you:
    disconnected and **Connect at login** off.
 5. A target you disconnect stays disconnected at the next login. The others
    connect again.
+6. Once a day the app asks GitHub for the latest version, and tells you if there
+   is a newer one. It installs nothing. You can turn this off in **Settings**.
+7. **Save Diagnostics** in **Settings** writes a text file with the versions, the
+   state of the targets and the logs. It holds the names and addresses of your
+   targets, so read it before you make it public. It holds no passwords.
 
 The app keeps CHAP passwords in the login Keychain, where only the app and
 its daemon can read them. Passwords saved by versions before 0.3.0 are moved

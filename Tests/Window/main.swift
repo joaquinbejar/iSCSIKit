@@ -63,6 +63,15 @@ import SwiftUI
 @MainActor func fields(_ w: NSWindow) -> [NSTextField] { tree(w.contentView!).compactMap { $0.1 as? NSTextField }.filter(\.isEditable) }
 MainActor.assumeIsolated {
     setvbuf(stdout, nil, _IONBF, 0)
+    for (new, old, newer) in [("0.7.0", "0.6.0", true), ("0.10.0", "0.9.9", true), ("1.0", "0.9.9", true), ("0.6.0", "0.6.0", false), ("0.6.0", "0.10.0", false)] {
+        precondition(Updates.isNewer(new, than: old) == newer, "\(new) \(old)")
+    }
+    precondition(Updates.version(in: Data(#"{"tag_name":"v1.2.3","body":"x"}"#.utf8)) == "1.2.3")
+    for tag in ["1.2.3", "v1.2.3/../../x", "v1", "v1.2-beta", ""] { precondition(Updates.version(in: Data(#"{"tag_name":"\#(tag)"}"#.utf8)) == nil, tag) }
+    precondition(Diagnostics.clean("at iscsi://me%a@b/c@nas/iqn.x:y/0\n/Users/me/Library", home: "/Users/me") == "at iscsi://…@nas/iqn.x:y/0\n~/Library")
+    let log = FileManager.default.temporaryDirectory.appendingPathComponent("iskui-\(getpid()).log"); try! (String(repeating: "x", count: 600_000) + "\nthe end").write(to: log, atomically: true, encoding: .utf8)
+    let report = Diagnostics.collect(reply: Control.Reply(), logs: [log, URL(fileURLWithPath: "/nonexistent.log")]); try! FileManager.default.removeItem(at: log)
+    precondition(report.contains("the end") && report.contains("== nonexistent.log\nnone") && report.utf8.count < 540_000, "diagnostics")
     // Without the window server, as in some sandboxes, NSApplication aborts.
     guard CGSessionCopyCurrentDictionary() != nil else { print("no access to the window server"); exit(77) }
     let app = NSApplication.shared; app.setActivationPolicy(.prohibited)
@@ -91,16 +100,21 @@ MainActor.assumeIsolated {
     reply.targets[0].activity = activity
     let daemon = DaemonController(config: path, daemonPath: helper, preview: reply, history: [busy: samples])
     let ext = ExtensionManager(); pump(0.5); ext.status = .activated
+    let ud = UserDefaults(suiteName: suite + "u")!, updates = Updates(current: "0.7.0", defaults: ud) { Data(#"{"tag_name":"v0.10.0"}"#.utf8) }
+    let quiet = Updates(current: "0.7.0", defaults: UserDefaults(suiteName: suite + "q")!) { throw URLError(.notConnectedToInternet) }
+    Task { await updates.checkIfDue(); await quiet.check() }; pump(0.5)
     for (n, look) in [("light", NSAppearance.Name.aqua), ("dark", .darkAqua)] {
-        shot(window(ContentView(store: store, daemon: daemon).environmentObject(ext), look, NSSize(width: 680, height: 720)), "\(lang)-main-\(n)")
+        shot(window(ContentView(store: store, daemon: daemon, updates: updates).environmentObject(ext), look, NSSize(width: 680, height: 720)), "\(lang)-main-\(n)")
         let w = window(ActivityView(key: busy, store: store, daemon: daemon), look, NSSize(width: 520, height: 480))
         if !shows(w, "46 MB/s") { print("FAIL no speed: \(windowText())"); Result.failures += 1 }
         shot(w, "\(lang)-activity-\(n)")
     }
     let empty = TargetStore(path: dir.appendingPathComponent("e/targets.json"), defaults: UserDefaults(suiteName: suite + "e")!, secrets: secrets)
     let ext2 = ExtensionManager(); pump(0.5); ext2.status = .unknown
-    shot(window(ContentView(store: empty, daemon: DaemonController(config: path, daemonPath: helper, preview: Control.Reply())).environmentObject(ext2), .aqua, NSSize(width: 560, height: 380)), "\(lang)-empty")
-    shot(window(SettingsView(daemon: daemon).environmentObject(ext), .aqua, NSSize(width: 520, height: 420)), "\(lang)-settings")
+    shot(window(ContentView(store: empty, daemon: DaemonController(config: path, daemonPath: helper, preview: Control.Reply()), updates: quiet).environmentObject(ext2), .aqua, NSSize(width: 560, height: 380)), "\(lang)-empty")
+    for (n, u) in [("", updates), ("-offline", quiet)] {
+        shot(window(SettingsView(daemon: daemon, updates: u).environmentObject(ext), .aqua, NSSize(width: 520, height: 620)), "\(lang)-settings\(n)")
+    }
     let es = lang == "es", size = NSSize(width: 480, height: 540)
     @MainActor func sheet() -> NSWindow { window(AddTargetView(store: empty, daemon: daemon), .aqua, size) }
 
@@ -135,6 +149,6 @@ MainActor.assumeIsolated {
     until("nobody there") { shows(e, es ? "no acepta la conexión" : "does not accept") }
     shot(e, "\(lang)-unreachable")
     d.removePersistentDomain(forName: suite); try? FileManager.default.removeItem(at: dir)
-    UserDefaults(suiteName: suite + "e")?.removePersistentDomain(forName: suite + "e")
+    for x in ["e", "u", "q"] { UserDefaults(suiteName: suite + x)?.removePersistentDomain(forName: suite + x) }
     exit(Result.failures == 0 ? 0 : 1)
 }
