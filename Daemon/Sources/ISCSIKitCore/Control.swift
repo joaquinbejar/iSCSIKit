@@ -32,11 +32,59 @@ public enum Control {
         /// BSD name, such as disk4.
         public var disk: String?
         public var volumes: [String] = []
+        /// Nil while it is not connected.
+        public var activity: Activity?
 
         public init(key: String, state: State, problem: String? = nil) {
             self.key = key
             self.state = state
             self.problem = problem
+        }
+    }
+
+    /// Totals since this daemon took the disk. Two of them give a speed.
+    public struct Activity: Codable, Equatable, Sendable {
+        public struct Count: Codable, Equatable, Sendable {
+            public var commands: UInt64 = 0
+            public var bytes: UInt64 = 0
+            /// Microseconds from the arrival of each command to its answer, added up.
+            public var waited: UInt64 = 0
+        }
+        public var read = Count()
+        public var write = Count()
+        /// Commands that ended without an answer from the target.
+        public var failures: UInt64 = 0
+        /// Times the session was lost and had to be made again.
+        public var reconnections: UInt64 = 0
+        public var since: Date
+        /// When these totals were taken: microseconds of a clock that never goes back.
+        public var time: UInt64
+
+        public init(since: Date, time: UInt64) {
+            self.since = since
+            self.time = time
+        }
+    }
+
+    /// Between two totals of the same connection.
+    public struct Speed: Equatable, Sendable {
+        /// Bytes per second.
+        public var read: Double
+        public var write: Double
+        /// Average seconds per command; nil when there was none.
+        public var response: Double?
+
+        public init?(from old: Activity, to new: Activity) {
+            guard old.since == new.since, new.time > old.time,
+                  new.read.bytes >= old.read.bytes, new.write.bytes >= old.write.bytes else { return nil }
+            let seconds = Double(new.time - old.time) / 1_000_000
+            read = Double(new.read.bytes - old.read.bytes) / seconds
+            write = Double(new.write.bytes - old.write.bytes) / seconds
+            response = Self.average(commands: new.commands &- old.commands, waited: new.waited &- old.waited)
+        }
+
+        static func average(commands: UInt64, waited: UInt64) -> Double? {
+            commands == 0 ? nil : Double(waited) / Double(commands) / 1_000_000
         }
     }
 
@@ -177,4 +225,11 @@ public enum Control {
         }
         return try JSONDecoder().decode(type, from: line)
     }
+}
+
+extension Control.Activity {
+    public var commands: UInt64 { read.commands + write.commands }
+    public var waited: UInt64 { read.waited + write.waited }
+    /// Average seconds per command since the disk was connected.
+    public var response: Double? { Control.Speed.average(commands: commands, waited: waited) }
 }

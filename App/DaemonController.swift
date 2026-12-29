@@ -8,6 +8,8 @@ import os
 final class DaemonController: ObservableObject {
     /// What the daemon says about its targets; nil when none answers.
     @Published private(set) var reply: Control.Reply?
+    /// The last five minutes of each connected target, by key.
+    @Published private(set) var history: [String: [Sample]] = [:]
     /// The last thing that went wrong with the daemon itself.
     @Published private(set) var problem: String?
     /// Turning "Connect at login" on or off: the disks are being let go.
@@ -16,6 +18,14 @@ final class DaemonController: ObservableObject {
     @Published var daemonPath: String {
         didSet { UserDefaults.standard.set(daemonPath, forKey: "daemonPath") }
     }
+
+    struct Sample: Identifiable, Equatable {
+        let time: UInt64
+        let date: Date
+        let speed: Control.Speed
+        var id: UInt64 { time }
+    }
+    static let historyLength: TimeInterval = 300
 
     private var process: Process?
     private var starting = false
@@ -29,9 +39,11 @@ final class DaemonController: ObservableObject {
     }
 
     /// `preview`: a fixed answer, and no daemon.
-    init(config: URL = TargetStore.configPath, daemonPath: String? = nil, preview: Control.Reply? = nil) {
+    init(config: URL = TargetStore.configPath, daemonPath: String? = nil, preview: Control.Reply? = nil,
+         history: [String: [Sample]] = [:]) {
         self.config = config
         reply = preview
+        self.history = history
         // A saved path can point at a binary that no longer exists.
         let saved = UserDefaults.standard.string(forKey: "daemonPath")
         self.daemonPath = daemonPath
@@ -97,8 +109,30 @@ final class DaemonController: ObservableObject {
     @discardableResult private func send(_ request: Control.Request) async -> Bool {
         let socket = socket
         let answer = await Task.detached { try? Control.send(request, to: socket) }.value
+        record(answer)
         if answer != reply { reply = answer }
         return answer != nil
+    }
+
+    private func record(_ answer: Control.Reply?) {
+        let now = Date()
+        var next: [String: [Sample]] = [:]
+        for target in answer?.targets ?? [] {
+            guard let activity = target.activity else { continue }
+            var samples = history[target.key] ?? []
+            if let before = reply?.targets.first(where: { $0.key == target.key })?.activity {
+                if before.since != activity.since {
+                    samples = []
+                } else if activity.time < before.time + 500_000 {
+                    next[target.key] = samples  // an answer to something else, too close to the last
+                    continue
+                } else if let speed = Control.Speed(from: before, to: activity) {
+                    samples.append(Sample(time: activity.time, date: now, speed: speed))
+                }
+            }
+            next[target.key] = samples.filter { $0.date > now.addingTimeInterval(-Self.historyLength) }
+        }
+        if next != history { history = next }
     }
 
     private func refresh() async {

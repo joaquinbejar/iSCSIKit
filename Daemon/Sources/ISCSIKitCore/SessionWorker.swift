@@ -12,10 +12,12 @@ public struct SCSICommand: Sendable {
     public var payload: Data
     /// In the worker's clock, milliseconds.
     public var deadline: UInt64
+    /// When it arrived, microseconds.
+    public var arrived: UInt64
 
     public init(seq: UInt64, taskID: UInt64, targetID: UInt64, clientEpoch: UInt64, cdb: Data,
                 direction: Initiator.TransferDirection, transferLength: UInt32, payload: Data,
-                deadline: UInt64) {
+                deadline: UInt64, arrived: UInt64 = 0) {
         self.seq = seq
         self.taskID = taskID
         self.targetID = targetID
@@ -25,6 +27,7 @@ public struct SCSICommand: Sendable {
         self.transferLength = transferLength
         self.payload = payload
         self.deadline = deadline
+        self.arrived = arrived
     }
 }
 

@@ -19,6 +19,13 @@ struct ISCSIKitApp: App {
                 .environmentObject(extensionManager)
         }
         .defaultSize(width: 680, height: 460)
+        WindowGroup("Activity", for: String.self) { $key in
+            ActivityView(key: key ?? "", store: store, daemon: daemon)
+        }
+        .windowResizability(.contentMinSize)
+        .defaultSize(width: 520, height: 460)
+        .restorationBehavior(.disabled)
+        .commandsRemoved()
         Settings {
             SettingsView(daemon: daemon)
                 .environmentObject(extensionManager)

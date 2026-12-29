@@ -227,6 +227,33 @@ final class TargetLifecycleTests: XCTestCase, @unchecked Sendable {
         let waiting = driver.read(0)
         _ = try server(port: port)
         XCTAssertTrue(wait(20) { target("a")?.state == .connected && driver.outcome(waiting) == true })
+        let activity = try XCTUnwrap(target("a")?.activity)
+        XCTAssertEqual(activity.reconnections, 1, "however many logins it took")
+        XCTAssertGreaterThan(try XCTUnwrap(activity.response), 0.1, "the time without a session counts")
+    }
+
+    func testActivityCountsWhatReachedTheTarget() throws {
+        try list([("a", try server())])
+        try start()
+        XCTAssertTrue(wait { target("a")?.state == .connected })
+        let before = try XCTUnwrap(target("a")?.activity)
+        XCTAssertEqual(before.read.bytes, 0)
+        XCTAssertTrue(reads(0) && reads(0))
+        let after = try XCTUnwrap(target("a")?.activity)
+        XCTAssertEqual(after.read.commands, 2)
+        XCTAssertEqual(after.read.bytes, 1024)
+        XCTAssertEqual(after.write, before.write)
+        XCTAssertEqual(after.failures, 0)
+        XCTAssertGreaterThan(try XCTUnwrap(Control.Speed(from: before, to: after)).read, 0)
+
+        _ = try ask(.disconnect, "a")
+        XCTAssertTrue(wait { target("a")?.state == .disconnected })
+        XCTAssertNil(target("a")?.activity)
+        _ = try ask(.connect, "a")
+        XCTAssertTrue(wait { target("a")?.state == .connected })
+        let again = try XCTUnwrap(target("a")?.activity)
+        XCTAssertEqual(again.read.bytes, 0)
+        XCTAssertNil(Control.Speed(from: after, to: again), "another connection")
     }
 
     func testIdleConnectsNothingUntilAsked() throws {

@@ -2,6 +2,7 @@ import SwiftUI
 
 struct ContentView: View {
     @EnvironmentObject private var extensionManager: ExtensionManager
+    @Environment(\.openWindow) private var openWindow
     @ObservedObject var store: TargetStore
     @ObservedObject var daemon: DaemonController
 
@@ -70,7 +71,7 @@ struct ContentView: View {
                 .help("Add Target…")
         }
         .sheet(isPresented: $adding) { AddTargetView(store: store, daemon: daemon) }
-        .onChange(of: daemon.reply) { store.reloadKnownDisks() }
+        .onChange(of: daemon.reply?.targets.map(\.state)) { store.reloadKnownDisks() }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             store.reloadKnownDisks()
             if extensionManager.status != .activated { extensionManager.refreshStatus() }
@@ -100,6 +101,11 @@ struct ContentView: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(target.name).font(.headline)
                 ConnectionStatusView(status: daemon.status(of: target))
+                if let speed = speed(of: target) {
+                    Text("Reading \(speed.read.asSpeed), writing \(speed.write.asSpeed)")
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+                }
                 if store.isReplaced(target) {
                     Label("Different disk or size than before: read only", systemImage: "exclamationmark.triangle")
                         .foregroundStyle(.orange)
@@ -128,6 +134,8 @@ struct ContentView: View {
                         NSWorkspace.shared.open(URL(fileURLWithPath: path))
                     }
                 }
+                Button("Activity") { openWindow(value: KnownDisks.key(url: target.url) ?? "") }
+                    .disabled(daemon.status(of: target)?.activity == nil)
                 Button("Remove…", role: .destructive) { removing = target }
                     .disabled(!canEdit(target))
             } label: {
@@ -156,6 +164,11 @@ struct ContentView: View {
                 .help("It stays disconnected until you connect it again, also after a restart.")
                 .accessibilityLabel("Disconnect \(target.name)")
         }
+    }
+
+    private func speed(of target: ISCSITarget) -> Control.Speed? {
+        guard let status = daemon.status(of: target), status.state == .connected else { return nil }
+        return daemon.history[status.key]?.last?.speed
     }
 
     /// The daemon reads a target's settings when it connects it.

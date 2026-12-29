@@ -1,6 +1,16 @@
 {
   "sourceLanguage": "en",
   "strings": {
+    "%@/s": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@/s"
+          }
+        }
+      }
+    },
     "A disk or a program is still using the driver.": {
       "localizations": {
         "es": {
@@ -59,6 +69,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "¿Aceptar el disco que hay ahora en %@?"
+          }
+        }
+      }
+    },
+    "Activity": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Actividad"
           }
         }
       }
@@ -143,6 +163,16 @@
         }
       }
     },
+    "Average response": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Respuesta media"
+          }
+        }
+      }
+    },
     "Background process": {
       "localizations": {
         "es": {
@@ -169,6 +199,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Cancelar"
+          }
+        }
+      }
+    },
+    "Commands without an answer": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Órdenes sin respuesta"
           }
         }
       }
@@ -213,12 +253,32 @@
         }
       }
     },
+    "Connect this target to see its activity.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Conecta este target para ver su actividad."
+          }
+        }
+      }
+    },
     "Connected": {
       "localizations": {
         "es": {
           "stringUnit": {
             "state": "translated",
             "value": "Conectado"
+          }
+        }
+      }
+    },
+    "Connected since": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Conectado desde"
           }
         }
       }
@@ -249,6 +309,26 @@
           "stringUnit": {
             "state": "translated",
             "value": "Conexión perdida. Reintentando…"
+          }
+        }
+      }
+    },
+    "Data read": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Datos leídos"
+          }
+        }
+      }
+    },
+    "Data written": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Datos escritos"
           }
         }
       }
@@ -576,6 +656,16 @@
         }
       }
     },
+    "Not Connected": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sin conexión"
+          }
+        }
+      }
+    },
     "Not connected. Trying again…": {
       "localizations": {
         "es": {
@@ -592,6 +682,26 @@
           "stringUnit": {
             "state": "translated",
             "value": "Contraseña"
+          }
+        }
+      }
+    },
+    "Read": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Lectura"
+          }
+        }
+      }
+    },
+    "Reading %@, writing %@": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Lectura: %1$@; escritura: %2$@"
           }
         }
       }
@@ -672,6 +782,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Mostrar los registros en el Finder"
+          }
+        }
+      }
+    },
+    "Speed": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Velocidad"
           }
         }
       }
@@ -982,6 +1102,26 @@
         }
       }
     },
+    "Time": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hora"
+          }
+        }
+      }
+    },
+    "Times reconnected": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reconexiones"
+          }
+        }
+      }
+    },
     "To connect at login, iSCSIKit has to disconnect the disks in use now and connect them again.": {
       "localizations": {
         "es": {
@@ -1028,6 +1168,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Usuario"
+          }
+        }
+      }
+    },
+    "Write": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Escritura"
           }
         }
       }
