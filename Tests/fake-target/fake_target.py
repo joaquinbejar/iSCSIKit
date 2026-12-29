@@ -116,7 +116,8 @@ class Connection:
         h += struct.pack(">IIIII", itt, ttt, self.stat, self.cmd, self.cmd + 64) + tail.ljust(12, b"\0")
         if count:
             self.stat += 1
-        out = h + data + b"\0" * (-len(data) % 4)
+        # RFC 7143 only recommends zeros as padding; Linux LIO sends leftovers.
+        out = h + data + b"x" * (-len(data) % 4)
         if self.left is not None:
             out, self.left = out[:self.left], self.left - len(out)
         self.s.sendall(out)

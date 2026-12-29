@@ -810,6 +810,10 @@ iscsi_read_from_socket(struct iscsi_context *iscsi)
 			}
 		}
 
+		/* iSCSIKit: what follows reads data_pos as the length of the data.
+		 * The padding is not data, and it need not be zeros. */
+		in->data_pos = data_segment_len;
+
                 iscsi->incoming = NULL;
 		if (iscsi_process_pdu(iscsi, in) != 0) {
 			iscsi_free_iscsi_in_pdu(iscsi, in);
