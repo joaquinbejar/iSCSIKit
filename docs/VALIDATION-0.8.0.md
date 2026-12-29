@@ -9,9 +9,9 @@ escribiendo recibía un error. Ahora se envían otra vez al reconectar.
 
 | Prueba | 0.7.0 y anteriores | 0.8.0 |
 |---|---|---|
-| NAS, 11 cortes de red de 1 a 17 s durante escrituras | De 2 a 4 archivos con error por pasada | Ninguno |
+| NAS, 11 cortes de red de 1 a 17 s durante escrituras | De 2 a 5 archivos con error por pasada | Ninguno |
 | Reiniciar el target durante escrituras: LIO, LIO con CHAP mutuo, tgt y `ctld` | LIO: de 2 a 3 archivos en 3 de 4 pasadas | Ninguno |
-| Matar el daemon durante escrituras | De 0 a 2 archivos con error | De 0 a 2: no cambia |
+| Matar el daemon durante escrituras | De 0 a 2 archivos con error | De 2 a 3: no mejora |
 
 En todas, los archivos ya sincronizados y los volúmenes quedaron íntegros.
 
