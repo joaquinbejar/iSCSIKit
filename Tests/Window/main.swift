@@ -63,6 +63,8 @@ import SwiftUI
 @MainActor func fields(_ w: NSWindow) -> [NSTextField] { tree(w.contentView!).compactMap { $0.1 as? NSTextField }.filter(\.isEditable) }
 MainActor.assumeIsolated {
     setvbuf(stdout, nil, _IONBF, 0)
+    // Without the window server, as in some sandboxes, NSApplication aborts.
+    guard CGSessionCopyCurrentDictionary() != nil else { print("no access to the window server"); exit(77) }
     let app = NSApplication.shared; app.setActivationPolicy(.prohibited)
     askForAccessibility()
     let lang = CommandLine.arguments[2], helper = CommandLine.arguments[3], port = CommandLine.arguments[4]

@@ -40,8 +40,12 @@ for s in "${suites[@]}"; do
 done
 rc=0
 for i in "${!suites[@]}"; do
-    if wait "${pids[$i]}"; then
+    wait "${pids[$i]}"
+    status=$?
+    if ((status == 0)); then
         echo "ok    ${suites[$i]}"
+    elif ((status == 77)); then  # it cannot run here
+        echo "skip  ${suites[$i]}: $(tail -1 "$out/${suites[$i]}.log")"
     else
         echo "FAIL  ${suites[$i]}"
         grep -E 'error:|FAIL' "$out/${suites[$i]}.log" | head -20
