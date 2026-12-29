@@ -17,17 +17,19 @@ public struct SCSICommand: Sendable {
     /// It was on the wire when a session was lost, and went out again.
     var isRepeat = false
 
-    /// Reads and writes of given blocks: running one twice in a row leaves the
-    /// same as running it once. SYNCHRONIZE CACHE is not here: a target that
-    /// restarted has lost what it had not written, and must not say it is safe.
+    /// Running it twice in a row leaves the same as running it once.
     var canRepeat: Bool {
         switch cdb.first {
         case 0x08, 0x28, 0xA8, 0x88,  // READ
              0x0A, 0x2A, 0xAA, 0x8A,  // WRITE
+             0x42,  // UNMAP
              0x00, 0x12, 0x1A, 0x5A, 0x25, 0xA0: true  // TEST UNIT READY, INQUIRY, MODE SENSE, READ CAPACITY, REPORT LUNS
-        default: false
+        default: isFlush
         }
     }
+    /// SYNCHRONIZE CACHE. A target that restarted has lost what it had not
+    /// written, and would still answer that all is safe.
+    var isFlush: Bool { cdb.first == 0x35 || cdb.first == 0x91 }
 
     public init(seq: UInt64, taskID: UInt64, targetID: UInt64, clientEpoch: UInt64, cdb: Data,
                 direction: Initiator.TransferDirection, transferLength: UInt32, payload: Data,
@@ -83,8 +85,9 @@ public protocol SCSITransport: AnyObject {
 ///
 /// Every submitted command is reported exactly once. When a session is lost,
 /// whether the target ran the commands on the wire is unknown. Once the new
-/// session is up, reads and writes go out again, once and before anything newer;
-/// what cannot be repeated is reported as failed. The kernel would retry most of
+/// session is up, what can be repeated goes out again, once and before anything
+/// newer; the rest is reported as failed. So is a flush, if the target was away
+/// for long enough to have restarted. The kernel would retry most of
 /// them, but not all: some writes reached the application as errors. During the
 /// outage commands wait, until their deadline at most.
 ///
@@ -121,6 +124,10 @@ public final class SessionWorker: @unchecked Sendable {
     private var nextLogin: UInt64 = 0
     private var stopped = false
     private var peerAsked = false
+    /// When the target last answered anything.
+    private var lastHeard: UInt64 = 0
+    /// No NAS loses its cache and starts again in less.
+    static let shortestRestart: UInt64 = 25_000
     public private(set) var recoveries = 0
 
     /// - Parameters:
@@ -192,6 +199,7 @@ public final class SessionWorker: @unchecked Sendable {
             if let late = onWire.values.first(where: { $0.deadline <= time }) {
                 reset("no answer to task \(late.taskID) seq \(late.seq) in time")
             } else {
+                if transport.unansweredPings == 0 { lastHeard = time }
                 do {
                     try transport.keepAlive()
                 } catch {
@@ -239,6 +247,7 @@ public final class SessionWorker: @unchecked Sendable {
         }
         transport = fresh
         peerAsked = true
+        lastHeard = now()
         onChange(true)
     }
 
@@ -264,6 +273,7 @@ public final class SessionWorker: @unchecked Sendable {
         guard mine == generation, let command = onWire.removeValue(forKey: seq) else { return }
         switch result {
         case .success(let raw):
+            lastHeard = now()
             report(command, .answered(raw))
         case .failure(let error):
             lost.append((command, "\(error)"))
@@ -289,11 +299,12 @@ public final class SessionWorker: @unchecked Sendable {
         drop(reason)
         // Logging in may block for a while; what is due does not wait for it.
         expire()
+        let heard = lastHeard
         do {
             try connect()
         } catch {
             failedLogins += 1
-            let delay = min(15_000, UInt64(500) << UInt64(min(failedLogins, 5)))
+            let delay = min(5_000, UInt64(500) << UInt64(min(failedLogins, 5)))
             nextLogin = now() + delay
             recoveryScheduled = false
             log("login failed (\(failedLogins)): \(error); next try in \(delay) ms")
@@ -303,15 +314,22 @@ public final class SessionWorker: @unchecked Sendable {
         failedLogins = 0
         recoveryScheduled = false
         let time = now()
-        let again = lost.filter { $0.command.canRepeat && !$0.command.isRepeat && $0.command.deadline > time }
-            .sorted { $0.command.seq < $1.command.seq }
-        let ended = lost.filter { !$0.command.canRepeat || $0.command.isRepeat || $0.command.deadline <= time }
+        let mayHaveRestarted = time - heard >= Self.shortestRestart
+        var again: [SCSICommand] = [], ended: [(command: SCSICommand, reason: String)] = []
+        for entry in lost.sorted(by: { $0.command.seq < $1.command.seq }) {
+            let command = entry.command
+            if command.canRepeat, !command.isRepeat, command.deadline > time, !(command.isFlush && mayHaveRestarted) {
+                again.append(command)
+            } else {
+                ended.append(entry)
+            }
+        }
         let ready = waiting
         log("session restored; \(again.count) command(s) sent again, \(ended.count) failed back, \(waiting.count) waiting")
         lost.removeAll()
         waiting.removeAll()
         for entry in ended { report(entry.command, .transportFailure(entry.reason)) }
-        for var command in again.map(\.command) {
+        for var command in again {
             command.isRepeat = true
             submit(command)
         }

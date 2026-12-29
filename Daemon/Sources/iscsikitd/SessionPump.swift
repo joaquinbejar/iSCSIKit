@@ -749,11 +749,12 @@ final class SessionPump: @unchecked Sendable {
                 response.senseLength = UInt8(result.sense.copyBytes(to: buffer))
             }
         case .transportFailure(let reason):
-            trace.daemon("TransportError", seq: command.seq, task: command.taskID, "error=\"\(reason)\"")
+            trace.daemon("TransportError", seq: command.seq, task: command.taskID,
+                         "cdb=\"\(CDB.describe(command.cdb))\" error=\"\(reason)\"")
             response.outcome = UInt8(kISCSIKitOutcomeTransport.rawValue)
         case .timedOut(let sent):
             trace.daemon("TransportError", seq: command.seq, task: command.taskID,
-                         "error=\"timed out, \(sent ? "sent: result unknown" : "never sent")\"")
+                         "cdb=\"\(CDB.describe(command.cdb))\" error=\"timed out, \(sent ? "sent: result unknown" : "never sent")\"")
             response.outcome = UInt8(kISCSIKitOutcomeTimeout.rawValue)
         }
         do {

@@ -109,14 +109,41 @@ final class SessionWorkerTests: XCTestCase {
         XCTAssertEqual(transports[2].pending.map(\.seq), [2])
     }
 
-    /// SYNCHRONIZE CACHE, UNMAP, PERSISTENT RESERVE OUT, MODE SELECT, COMPARE AND WRITE.
+    /// PERSISTENT RESERVE OUT, MODE SELECT, COMPARE AND WRITE.
     func testWhatCannotBeRepeatedFails() {
-        let opcodes: [UInt8] = [0x35, 0x91, 0x42, 0x5F, 0x15, 0x89]
+        let opcodes: [UInt8] = [0x5F, 0x15, 0x89]
         for (n, opcode) in opcodes.enumerated() { worker.submit(command(UInt64(n), opcode)) }
         transports[0].cancelAll()
         runLater()
         XCTAssertEqual(reports.values.filter { $0 == ["failed"] }.count, opcodes.count)
         XCTAssertTrue(transports[1].pending.isEmpty)
+    }
+
+    func testAFlushIsRepeatedOnlyIfTheTargetCannotHaveRestarted() {
+        func outage(seconds: UInt64) {
+            transports.last?.unansweredPings = 0
+            worker.tick()
+            prepare = { $0.loginFails = true }
+            transports.last?.onFailure?("cable")
+            runLater()
+            for second in 1...seconds + 5 where !worker.isConnected {
+                if second == seconds { prepare = { _ in } }
+                time += 1000
+                worker.tick()
+            }
+        }
+        worker.submit(command(1, deadline: 90_000, 0x35))
+        outage(seconds: 18)
+        XCTAssertEqual(transports.last?.pending.map(\.seq), [1])
+        transports.last?.cancelAll()
+        runLater()
+        XCTAssertEqual(reports, [1: ["failed"]])
+
+        worker.submit(command(2, deadline: 190_000, 0x35))
+        worker.submit(command(3, deadline: 190_000))
+        outage(seconds: 26)
+        XCTAssertEqual(reports[2], ["failed"])
+        XCTAssertEqual(transports.last?.pending.map(\.seq), [3])
     }
 
     func testPeerAnswersOnlyAPingSentAfterTheQuestion() {
@@ -299,7 +326,7 @@ final class SessionWorkerTests: XCTestCase {
             time = UInt64(t)
             worker.tick()
         }
-        XCTAssertTrue((8...16).contains(transports.count), "\(transports.count) logins in two minutes")
+        XCTAssertTrue((20...30).contains(transports.count), "\(transports.count) logins in two minutes")
     }
 
     func testRefusedSendAndDeadPeer() {
