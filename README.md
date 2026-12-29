@@ -79,8 +79,8 @@ older controller path.
       its single segment of 16 KiB.
 - [ ] Production use and recovery across different storage appliances
 
-> **Warning**. Use only disposable, exclusive LUNs. Enabling writes applies
-> to every configured target. Each writable login requires a confirmed
+> **Warning**. Use only disposable, exclusive LUNs. Enable writes only for
+> those. Each writable login requires a confirmed
 > LOGICAL UNIT RESET, which can abort commands from other initiators.
 > Writes need macOS 27.3 or later. On earlier versions the daemon stays read
 > only even if they are enabled, because write data was observed to arrive
@@ -92,13 +92,13 @@ older controller path.
 Download the notarized DMG from the
 [latest release](https://github.com/joaquinbejar/iSCSIKit/releases), drag
 iSCSIKit to Applications, launch it, click "Install Driver" and approve it in
-System Settings, then add your target and Connect All. Targets are
+System Settings, then add your target and choose Connect. Targets are
 read only by default (see Status). `docs/SIGNING.md` explains how to verify
 the signatures and entitlements of any build.
 
-Version 0.3.0 ships driver build 48. Its code is that of build 44; only the
-version numbers changed. Before upgrading, choose **Disconnect** and remove
-the login agent if you installed it.
+Version 0.4.0 ships driver build 48, the same as 0.3.0. Its code is that of
+build 44. Before upgrading, choose **Disconnect All** and remove the login
+agent if you installed it.
 
 ## Performance
 
@@ -184,9 +184,9 @@ systemextensionsctl developer on
 iscsikitd serve \
   'iscsi://chapuser%secret@192.168.1.10/iqn.2004-04.com.example:target0/0' \
   'iscsi://192.168.1.11/iqn.2004-04.com.example:target1/0'
-#   target 0: EXAMPLE iSCSI Storage — iqn…target0 lun 0 @ 192.168.1.10:3260, 4096.0 GiB
-#   target 1: EXAMPLE iSCSI Storage — iqn…target1 lun 0 @ 192.168.1.11:3260, 512.0 GiB
-#   2 target(s) registered — LUNs should appear as disks
+#   target 0: EXAMPLE iSCSI Storage, iqn…target0 lun 0 @ 192.168.1.10:3260, 4096.0 GiB
+#   target 0 registered: its LUN should appear as a disk
+#   target 1: …
 
 # Ctrl-C unregisters the targets and logs out cleanly.
 ```
@@ -206,9 +206,11 @@ The app persists a target list and supervises the daemon for you:
    **Allow writing** for it if no other computer uses that LUN.
 2. The app uses the bundled daemon by default. The **Daemon** panel also
    accepts a development binary.
-3. **Connect All** launches `iscsikitd serve` with the shared configuration.
-   **Disconnect** requests an orderly unmount. If a volume is busy, close
-   the files using it and try again.
+3. **Connect** and **Disconnect** act on one target; the others go on. The
+   app starts the daemon when it is needed and shows the state of each
+   target. Disconnecting unmounts its volumes first; if one is busy, the
+   target stays connected and the app says why. A target that cannot be
+   reached is tried again by itself.
 4. **Install Login Agent** registers the bundled daemon as a launchd agent
    (`SMAppService`): sessions survive quitting the app and reconnect at
    login. The agent runs `iscsikitd serve --config`, reading the same target
@@ -216,8 +218,10 @@ The app persists a target list and supervises the daemon for you:
    `~/Library/Application Support/iSCSIKit/targets.json`, and logs to `/tmp/iscsikitd.log`. **Remove Agent**
    requests a clean shutdown. The app keeps the agent registered if a
    disk stays busy or the driver still has a client. Close the files and
-   retry. Disconnect the manual daemon and remove the login agent before
+   retry. Choose **Disconnect All** and remove the login agent before
    replacing or removing the driver in the app.
+5. A target you disconnect stays disconnected at the next login. The others
+   connect again.
 
 The app keeps CHAP passwords in the login Keychain, where only the app and
 its daemon can read them. Passwords saved by versions before 0.3.0 are moved
@@ -227,7 +231,18 @@ daemon cannot read the Keychain: after a downgrade, add those targets again.
 
 `disks.json`, in the same folder, records which disk was first seen at each
 LUN address. If the LUN there is later replaced or resized, it is served read
-only until you choose **Accept This Disk** in the app.
+only until you choose **Accept This Disk** in the app. `connections.json`
+records which targets to connect at login and their place in the driver.
+
+The same can be asked from a terminal, through a socket in that folder that
+only your user can open:
+
+```sh
+iscsikitd status
+iscsikitd connect iqn.2004-04.com.example:target0/0     # or --all
+iscsikitd disconnect iqn.2004-04.com.example:target0/0
+iscsikitd stop
+```
 
 ## Project Layout
 

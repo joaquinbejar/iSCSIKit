@@ -63,6 +63,7 @@ struct ContentView: View {
                                         Label("Different disk or size than before: read only",
                                               systemImage: "exclamationmark.triangle")
                                             .foregroundStyle(.orange)
+                                            .fixedSize(horizontal: false, vertical: true)
                                         Button("Accept This Disk…") { confirmingDisk = target }
                                             .disabled(!canEdit(target))
                                     }
@@ -197,9 +198,11 @@ struct ContentView: View {
     @ViewBuilder
     private func connectionButton(for target: ISCSITarget) -> some View {
         let state = daemon.status(of: target)?.state ?? .disconnected
-        if [.disconnected, .failed].contains(state) {
+        if state == .disconnected {
             Button("Connect") { daemon.connect(target) }
                 .disabled(daemon.removingAgent)
+        } else if state == .failed {
+            Button("Stop Trying") { daemon.disconnect(target) }
         } else {
             Button("Disconnect") { daemon.disconnect(target) }
                 .disabled(state == .connecting || state == .disconnecting)
@@ -300,7 +303,7 @@ struct ContentView: View {
     private var daemonStatusView: some View {
         if let reply = daemon.reply {
             VStack(alignment: .leading) {
-                Label("Running (pid \(reply.pid))", systemImage: "checkmark.circle.fill")
+                Label("Running (pid \(String(reply.pid)))", systemImage: "checkmark.circle.fill")
                     .foregroundStyle(.green)
                 if let error = reply.error { Text("Not stopped: \(error)").font(.caption) }
             }
