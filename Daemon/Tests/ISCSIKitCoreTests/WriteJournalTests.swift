@@ -66,7 +66,7 @@ final class WriteJournalTests: XCTestCase {
             runLater: { [unowned self] in later.append($0) }, now: { [unowned self] in time },
             report: { [unowned self] command, outcome in
                 XCTAssertNil(reports[command.seq], "reported twice")
-                if case .answered(let r) = outcome { reports[command.seq] = r.status == 0 ? "good" : "bad" } else { reports[command.seq] = "failed" }
+                if case .answered(let r) = outcome { reports[command.seq] = r.status == 0 ? "good" : r.status == 0x28 ? "again" : "bad" } else { reports[command.seq] = "failed" }
             })
         try worker.start()
     }
@@ -230,6 +230,33 @@ final class WriteJournalTests: XCTestCase {
     }
 
     /// As macOS sends it to TrueNAS to trim: UNMAP and NDOB, no data.
+    /// macOS repeats a flush only after TASK SET FULL.
+    func testAFlushWithoutAnAnswerIsAskedForAgain() throws {
+        try start()
+        write(1, at: 1); answerAll()
+        let late = flush(), lateWrite = write(2, at: 2)
+        time += 1_000_000
+        worker.tick(); runLater()
+        XCTAssertEqual(reports[late], "again")
+        XCTAssertEqual(reports[lateWrite], "failed", "macOS repeats writes by itself")
+        for _ in 0..<5 { answerAll() }
+        let refused = flush()
+        transport.refusals = [0x08]
+        answerAll()
+        XCTAssertEqual(reports[refused], "again")
+        let good = flush()
+        answerAll()
+        XCTAssertEqual(reports[good], "good")
+        XCTAssertEqual(disk.platter[1], 1)
+        let broken = flush()
+        transport.refusals = [2]
+        answerAll()
+        XCTAssertEqual(reports[broken], "bad", "a real error is not hidden")
+        let last = flush()
+        worker.stop()
+        XCTAssertEqual(reports[last], "failed", "nobody is left to repeat it")
+    }
+
     func testWriteSameWithoutDataIsRepeatedToo() throws {
         try start()
         write(1, at: 3); answerAll()
