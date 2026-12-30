@@ -66,8 +66,8 @@ def need(condition, why):
 def wait(condition, what, seconds):
     end = time.monotonic() + seconds
     while time.monotonic() < end:
-        if condition():
-            return
+        if found := condition():
+            return found
         time.sleep(.3)
     raise RuntimeError("timeout: " + what)
 
@@ -99,7 +99,9 @@ def ready():
 
 def check_disks():
     """Only the disks that we connected, of the size expected, and marked by hand."""
-    ours = {t["disk"] for t in status()}
+    # While macOS adds devices, a disk can be missing from one status.
+    ours = wait(lambda: (now := status()) and all("disk" in t for t in now) and {t["disk"] for t in now},
+                "the name of every disk", 60)
     for target in targets:
         info = plistlib.loads(run("/usr/sbin/diskutil", "info", "-plist", str(root(target))).encode())
         whole = info["ParentWholeDisk"]
