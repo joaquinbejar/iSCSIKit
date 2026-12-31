@@ -29,7 +29,15 @@ posteriores a ese fallo; tres de ellas ya con la insistencia.
 
 Las velocidades están en [BENCHMARKS.md](BENCHMARKS.md).
 
-@SOAK@
+Ensayo de resistencia de 18 minutos con dos caminos por disco y cinco discos a la
+vez: ASUSTOR y, en máquinas virtuales, TrueNAS, LIO, tgt y FreeBSD `ctld`.
+Escribió 914 ficheros (14 GiB) con 13 cortes de red, 4 apagones de TrueNAS y 3
+paradas del daemon: ningún error, y todos los ficheros correctos.
+
+Este ensayo, las velocidades y los cortes con el ASUSTOR se hicieron con una
+compilación anterior a los últimos arreglos (un vaciado lento ya no cuenta como
+un camino mudo, y el grupo de portales puede cambiar). La prueba de cortes con el
+target en memoria se repitió con la versión publicada.
 
 ## Sin driver
 
