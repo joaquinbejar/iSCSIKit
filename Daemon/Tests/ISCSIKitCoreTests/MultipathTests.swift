@@ -231,6 +231,51 @@ final class MultipathTests: XCTestCase {
         all.close()
     }
 
+    /// Ordinary cuts, one after another, do not leave a good path out for minutes.
+    func testAPathIsNotBlamedForTheSilenceOfAnother() throws {
+        let all = try start(.init(count: 2))
+        func cut(_ path: Int) throws {
+            open(path)!.unansweredPings = 5
+            try all.keepAlive()
+            XCTAssertEqual(working, [1 - path])
+            settle()
+            time += MultipathTransport.joinDelay
+            try join(all)
+            XCTAssertEqual(working, [0, 1], "after the usual delay")
+        }
+        try cut(0)
+        time += 1_000
+        try cut(1)
+        time += 1_000
+        try cut(0)
+        all.close()
+    }
+
+    /// What was held against a path is forgotten once both work together.
+    func testABlamedPathIsForgivenAfterWorkingWithTheOther() throws {
+        let all = try start(.init(count: 2))
+        for _ in 0..<3 {
+            open(1)!.onFailure?("closed")  // soon after its login
+            settle()
+            time += MultipathTransport.joinDelay
+            try join(all)
+            XCTAssertEqual(working, [0], "it waits longer")
+            time += 3 * MultipathTransport.joinDelay
+            try join(all)
+            XCTAssertEqual(working, [0, 1])
+            time += MultipathTransport.settled
+            try all.keepAlive()
+            time += 1
+            try all.keepAlive()
+            open(1)!.onFailure?("closed")  // long after it
+            settle()
+            time += MultipathTransport.joinDelay
+            try join(all)
+            XCTAssertEqual(working, [0, 1], "the usual delay again")
+        }
+        all.close()
+    }
+
     /// It answers pings and logins, but commands run out of time there.
     func testAPathThatOnlySeemsToWorkIsAvoided() throws {
         let paths = MultipathTransport.Paths(count: 2), all = try start(paths)

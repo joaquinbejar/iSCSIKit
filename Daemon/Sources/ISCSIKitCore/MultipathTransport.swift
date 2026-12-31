@@ -79,6 +79,7 @@ public final class MultipathTransport: SCSITransport {
         let index: Int
         let session: Int
         let transport: PathTransport
+        var since: UInt64 = 0
         var inFlight: Int { deadlines.count }
         /// Of each command on the wire.
         var deadlines: [UInt64: UInt64] = [:]
@@ -222,13 +223,16 @@ public final class MultipathTransport: SCSITransport {
         guard !closed else { return }  // `close` knows what it cancels
         paths.dirty.insert(path.session)
         paths.avoid(path.index)
-        blameLastJoin()
+        blameLastJoin(for: path)
     }
 
     /// A target that allows one session closes the old one when another path
     /// logs in. Trying again and again would leave neither working.
-    private func blameLastJoin() {
-        guard let last = paths.lastJoin, now() - last.at < Self.settled else { return }
+    /// Such a target closes the connection. One that goes silent has another
+    /// problem, and the path that logged in last has nothing to do with it.
+    private func blameLastJoin(for path: Path) {
+        guard let last = paths.lastJoin, now() - last.at < Self.settled,
+              last.path == path.index || path.transport.unansweredPings < Self.silent else { return }
         paths.lastJoin = nil
         let delay = min(Self.joinDelayLimit, 4 * (paths.delay[last.path] ?? Self.joinDelay))
         paths.delay[last.path] = delay
@@ -243,6 +247,7 @@ public final class MultipathTransport: SCSITransport {
             if !self.leaveAside(path, reason) { self.onFailure?(reason) }
         }
         try transport.activate()
+        path.since = now()
         active.append(path)
         onPaths(Set(active.map(\.index)))
     }
@@ -250,7 +255,7 @@ public final class MultipathTransport: SCSITransport {
     /// False: the session cannot go on without it.
     private func leaveAside(_ path: Path, _ reason: String) -> Bool {
         paths.avoid(path.index)
-        blameLastJoin()
+        blameLastJoin(for: path)
         guard path.inFlight == 0, active.count > 1 else { return false }
         active.removeAll { $0 === path }
         paths.nextJoin[path.index] = max(paths.nextJoin[path.index] ?? 0, now() + Self.joinDelay)
@@ -264,9 +269,10 @@ public final class MultipathTransport: SCSITransport {
 
     private func joinOthers() {
         guard paths.joining.isEmpty else { return }  // one at a time, to know which one to blame
-        if let last = paths.lastJoin, now() - last.at >= Self.settled {
-            paths.delay[last.path] = nil
-            paths.lastJoin = nil
+        if let last = paths.lastJoin, now() - last.at >= Self.settled { paths.lastJoin = nil }
+        // They work together, so none of them breaks the others.
+        if active.count > 1, active.allSatisfy({ now() - $0.since >= Self.settled }) {
+            for path in active { paths.delay[path.index] = nil }
         }
         for index in paths.order where paths.joining[index] == nil && !active.contains(where: { $0.index == index })
             && (paths.nextJoin[index] ?? 0) <= now() {
