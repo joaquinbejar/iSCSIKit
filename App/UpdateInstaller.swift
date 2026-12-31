@@ -152,7 +152,8 @@ final class UpdateInstaller: ObservableObject {
     private func relaunch() {
         let shell = Process()
         shell.executableURL = URL(fileURLWithPath: "/bin/sh")
-        shell.arguments = ["-c", "while /bin/kill -0 $0 2>/dev/null; do /bin/sleep 0.2; done; exec /usr/bin/open \"$1\"",
+        shell.arguments = ["-c", "while /bin/kill -0 $0 2>/dev/null; do /bin/sleep 0.2; done; "
+                           + "for n in 1 2 3 4 5 6 7 8 9 10; do /usr/bin/open \"$1\" && exit; /bin/sleep 1; done",
                            "\(getpid())", app.path]
         try? shell.run()
         // An open sheet would refuse to end, and nothing here is left to save.
@@ -168,10 +169,9 @@ final class UpdateInstaller: ObservableObject {
         guard let paused = try? JSONDecoder().decode(DaemonController.Paused.self, from: data) else {
             return defaults.removeObject(forKey: Self.pausedKey)
         }
-        while driver.installedBuild == nil {
+        while !driver.hasAnswered {
             try? await Task.sleep(for: .milliseconds(250))
             if Task.isCancelled { return }
-            if case .unknown = driver.status, driver.hasAnswered { break }
         }
         // The old driver works too: if macOS does not replace it, or does it at the
         // next restart, the disks are not left waiting for it. But never while it
