@@ -11,9 +11,7 @@ Modern iSCSI initiator for Apple Silicon Macs — DriverKit-based, no kexts.
 
 ## Why
 
-macOS has never shipped a native iSCSI initiator, and every third-party option
-(ATTO Xtend SAN, globalSAN, the old kext-based `iscsi-osx/iSCSIInitiator`) is
-dead or incompatible with Apple Silicon. iSCSIKit fills that gap using Apple's
+macOS has never shipped a native iSCSI initiator. iSCSIKit fills that gap using Apple's
 sanctioned userspace driver stack: a
 [SCSIControllerDriverKit](https://developer.apple.com/documentation/scsicontrollerdriverkit)
 extension presents remote LUNs as regular disks, while a userspace daemon
@@ -108,6 +106,15 @@ what matters elsewhere.
 >   can make macOS try to unmount the RAID too. Unmount the iSCSI disk first.
 
 ## Install a prebuilt app
+
+With Homebrew:
+
+```sh
+brew install --cask joaquinbejar/tap/iscsikit
+```
+
+It also adds the `iscsikitd` command. Then open the app and continue with the
+driver, as below. Or by hand:
 
 Download the notarized DMG from the
 [latest release](https://github.com/joaquinbejar/iSCSIKit/releases), drag
