@@ -7,7 +7,8 @@ extensión 48, que no cambia, y el daemon 1.0.0 firmado que se publica.
 
 Cinco discos a la vez: un NAS físico ASUSTOR y, en máquinas virtuales, TrueNAS
 25.10 con CHAP, Linux LIO, tgt y FreeBSD `ctld`. En cada uno se escriben archivos
-sin parar, se sincronizan y se vuelven a leer del target para comparar su SHA-256.
+sin parar y se sincronizan. Tras cada uno se relee del target otro de los 30
+últimos, al azar, y se compara su SHA-256.
 Entre medias hay cortes y paradas del daemon (`Tests/endurance/endurance.py`).
 
 Estaba prevista para 72 horas y **se paró a mano a las 15**, sin ningún error:
@@ -18,7 +19,7 @@ Estaba prevista para 72 horas y **se paró a mano a las 15**, sin ningún error:
 | Errores de escritura o de datos | 0 |
 | Cortes de red de 1 a 90 s | 20 |
 | Reinicios en seco de la máquina de LIO y tgt | 7 |
-| Paradas del daemon, con todos los archivos comprobados después | 3 |
+| Paradas del daemon, comprobando después los 30 últimos archivos de cada disco | 3 |
 | Memoria del daemon | De 113 a 145 MiB, sin crecer |
 
 Al parar quedaban 150 archivos: todos completos y correctos, antes y después de

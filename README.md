@@ -69,7 +69,7 @@ machines, TrueNAS 25.10, Linux LIO and tgt, and FreeBSD `ctld`:
 
 | What | Result |
 |---|---|
-| 15 hours of writes to five disks, with 20 outages and 7 hard resets of targets | No error, every file checked ([1.0.0](docs/VALIDATION-1.0.0.md)) |
+| 15 hours of writes to five disks, with 20 outages and 7 hard resets of targets | No error in writing or in the files read back ([1.0.0](docs/VALIDATION-1.0.0.md)) |
 | Power cuts of the target, TrueNAS and LIO, during writes | Nothing that was called safe is lost ([0.9.0](docs/VALIDATION-0.9.0.md)) |
 | Outages of 1 to 17 s, and restarts of the target, during writes | No file failed ([0.8.0](docs/VALIDATION-0.8.0.md)) |
 | Outages of up to 150 s, and 49 minutes of sleep | It recovers; a file being written can fail ([0.2.2](docs/VALIDATION-0.2.2.md)) |
