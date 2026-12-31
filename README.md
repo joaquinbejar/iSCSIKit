@@ -9,6 +9,10 @@
 
 Modern iSCSI initiator for Apple Silicon Macs — DriverKit-based, no kexts.
 
+![The iSCSIKit window with three connected disks, and the speed and activity of the first one](docs/images/app.png)
+
+The app window, shown with sample data.
+
 ## Why
 
 macOS has never shipped a native iSCSI initiator. iSCSIKit fills that gap using Apple's
