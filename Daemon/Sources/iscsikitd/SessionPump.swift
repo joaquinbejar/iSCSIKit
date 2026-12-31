@@ -22,7 +22,11 @@ private let kExitRestart: Int32 = 75
 final class SessionPump: @unchecked Sendable {
     private final class Session: @unchecked Sendable {
         let targetID: UInt64
-        let url: Initiator.TargetURL
+        /// Every way to the LUN. They differ only in the address and interface.
+        let urls: [Initiator.TargetURL]
+        let paths: MultipathTransport.Paths  // only on `queue`
+        var working: Set<Int> = []           // of `urls`, under the pump's lock
+        var url: Initiator.TargetURL { urls[0] }
         let queue: DispatchQueue
         var worker: SessionWorker!  // only on `queue`
         var timer: DispatchSourceTimer?
@@ -32,10 +36,11 @@ final class SessionPump: @unchecked Sendable {
         var online = false        // under the pump's lock
         var activity = Control.Activity(since: Date(), time: 0)  // under the pump's lock
 
-        init(targetID: UInt64, url: Initiator.TargetURL, allowWrites: Bool) {
+        init(targetID: UInt64, urls: [Initiator.TargetURL], allowWrites: Bool) {
             self.allowWrites = allowWrites
             self.targetID = targetID
-            self.url = url
+            self.urls = urls
+            paths = .init(count: urls.count)
             queue = DispatchQueue(label: "com.taunais.iscsikit.session.\(targetID)")
         }
     }
@@ -213,13 +218,27 @@ final class SessionPump: @unchecked Sendable {
     /// Finds out which disk this is with a login that changes nothing there:
     /// the one made to write resets the LUN.
     private func identify(_ session: Session) throws {
-        let probe = LibiscsiTransport(url: session.url, queue: session.queue, endEarlierCommands: false) { initiator in
+        var problem: Error?
+        for (index, url) in session.urls.enumerated() {
+            do {
+                try identify(session, by: url)
+                return session.paths.prefer(index)
+            } catch {
+                if session.urls.count > 1 { logError("target \(session.targetID), path \(index + 1): \(error)") }
+                problem = problem ?? error
+            }
+        }
+        if let problem { throw problem }
+    }
+
+    private func identify(_ session: Session, by url: Initiator.TargetURL) throws {
+        let probe = LibiscsiTransport(url: url, queue: session.queue, endEarlierCommands: false) { initiator in
             let capacity = try initiator.readCapacity(lun: session.url.lun)
             session.identity = try initiator.identity(of: session.url, capacity: capacity)
             session.size = capacity.bytes
             let device = try initiator.inquiry(lun: session.url.lun)
             let gib = String(format: "%.1f", Double(capacity.bytes) / 1_073_741_824)
-            say("target \(session.targetID): \(device), \(session.url.description), \(gib) GiB")
+            say("target \(session.targetID): \(device), \(url.description), \(gib) GiB")
         }
         defer { probe.close() }
         try probe.login()
@@ -229,18 +248,29 @@ final class SessionPump: @unchecked Sendable {
     /// still to come.
     private func prepare(_ session: Session) {
         let targetID = session.targetID
-        let allowWrites = session.allowWrites
-        session.worker = SessionWorker(
-            makeTransport: {
-                LibiscsiTransport(url: session.url, queue: session.queue,
-                                  endEarlierCommands: allowWrites) { initiator in
-                    let capacity = try initiator.readCapacity(lun: session.url.lun)
-                    // The kernel still believes in the first one.
-                    guard try initiator.identity(of: session.url, capacity: capacity) == session.identity else {
-                        throw ISCSIError.libiscsi("this is not the same LUN, or its size changed; "
-                                                  + "disconnect it and connect it again")
-                    }
+        let allowWrites = session.allowWrites, identity = session.identity, urls = session.urls, queue = session.queue
+        let path: (Int, Int, Bool) -> LibiscsiTransport = { index, number, endEarlierCommands in
+            LibiscsiTransport(url: urls[index], session: number, queue: queue,
+                              endEarlierCommands: allowWrites && endEarlierCommands) { initiator in
+                let capacity = try initiator.readCapacity(lun: urls[index].lun)
+                // The kernel still believes in the first one.
+                guard try initiator.identity(of: urls[index], capacity: capacity) == identity else {
+                    throw ISCSIError.libiscsi("this is not the same LUN, or its size changed; "
+                                              + "disconnect it and connect it again")
                 }
+            }
+        }
+        session.worker = SessionWorker(
+            makeTransport: { [weak self, unowned session] in
+                guard urls.count > 1 else { return path(0, 0, true) }
+                return MultipathTransport(
+                    paths: session.paths, queue: queue, now: Self.milliseconds,
+                    log: { [weak self] text in
+                        logError("target \(targetID): \(text)")
+                        self?.trace.note("target \(targetID): \(text)")
+                    },
+                    onPaths: { [weak self, weak session] working in self?.lock.withLock { session?.working = working } },
+                    make: path)
             },
             runLater: { session.queue.async(execute: $0) },
             now: Self.milliseconds,
@@ -390,6 +420,7 @@ final class SessionPump: @unchecked Sendable {
                 target.volumes = mine.compactMap(\.mountPoint)
                 target.activity = session.activity
                 target.activity?.time = Self.microseconds()
+                if session.urls.count > 1 { target.paths = session.urls.indices.map(session.working.contains) }
                 return target
             }
             return Control.Reply(targets: targets, error: error ?? stopProblem)
@@ -429,7 +460,7 @@ final class SessionPump: @unchecked Sendable {
             do {
                 let slot = try reserveSlot(key)
                 saveConnections()
-                let session = Session(targetID: slot, url: try link.entry.resolve(try Initiator()),
+                let session = Session(targetID: slot, urls: try link.entry.resolveAll(try Initiator()),
                                       allowWrites: writesSupported && link.allowWrites)
                 if link.allowWrites, !writesSupported {
                     say("WARNING: allowWrites is ignored: writing needs macOS 27.3 or later. Targets are read only")
@@ -595,7 +626,7 @@ final class SessionPump: @unchecked Sendable {
 
     private func resume(_ key: String, slot: UInt64, _ disk: KnownDisks.Disk) throws {
         let link = links[key]!
-        let session = Session(targetID: slot, url: try link.entry.resolve(try Initiator()),
+        let session = Session(targetID: slot, urls: try link.entry.resolveAll(try Initiator()),
                               allowWrites: writesSupported && link.allowWrites && disk.replacement == nil)
         session.identity = disk.replacement ?? disk.identity
         warnIfWritable(session)

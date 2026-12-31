@@ -51,6 +51,9 @@
 #include <netdb.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
+#if defined(__APPLE__)
+#include <net/if.h>
+#endif
 #include <sys/ioctl.h>
 #endif
 
@@ -298,6 +301,19 @@ static int iscsi_tcp_connect(struct iscsi_context *iscsi, union socket_address *
 			ISCSI_LOG(iscsi,3,"successfully bound to interface '%s'",pchr);
 		}
 		if (pchr2) pchr2[0]=',';
+	}
+#elif defined(__APPLE__)
+	/* iSCSIKit: never through another interface than the one asked for. */
+	if (iscsi->bind_interfaces[0]) {
+		unsigned int index = if_nametoindex(iscsi->bind_interfaces);
+		if (index == 0 || (ai_family == AF_INET6
+		    ? setsockopt(iscsi->fd, IPPROTO_IPV6, IPV6_BOUND_IF, &index, sizeof(index))
+		    : setsockopt(iscsi->fd, IPPROTO_IP, IP_BOUND_IF, &index, sizeof(index))) != 0) {
+			iscsi_set_error(iscsi, "network interface not available");
+			close(iscsi->fd);
+			iscsi->fd = -1;
+			return -1;
+		}
 	}
 #endif
 
@@ -1296,6 +1312,8 @@ void iscsi_set_bind_interfaces(struct iscsi_context *iscsi, char * interfaces)
 	} while (pchr2);
 	ISCSI_LOG(iscsi,2,"will bind to one of the following %d interface(s) on next socket creation: %s",iscsi->bind_interfaces_cnt,interfaces);
 	if (!iface_rr) iface_rr=rand()%iscsi->bind_interfaces_cnt+1;
+#elif defined(__APPLE__)
+	strncpy(iscsi->bind_interfaces, interfaces, MAX_STRING_SIZE);
 #else
 	ISCSI_LOG(iscsi,1,"binding to an interface is not supported on your OS");
 #endif

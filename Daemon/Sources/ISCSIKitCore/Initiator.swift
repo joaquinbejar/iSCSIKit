@@ -76,6 +76,9 @@ public final class Initiator {
                              + "and the user and password.")
         }
         if text.contains("timed out") { return Self.noAnswer }
+        if text.contains("network interface not available") {
+            return .libiscsi("The network interface chosen for this disk is not available.")
+        }
         if text.contains("Authentication failure(") || text.contains("Authorization failure(") { return .refused }
         return .libiscsi(text)
     }
@@ -170,9 +173,12 @@ public final class Initiator {
         /// Mutual CHAP: credentials the target must prove to us. Populated
         /// from LIBISCSI_CHAP_TARGET_USERNAME / LIBISCSI_CHAP_TARGET_PASSWORD.
         public let targetChap: CHAPCredentials?
+        /// BSD name of the only one to use, such as en0. Nil: macOS chooses.
+        public var interface: String?
 
         public init(portal: String, target: String, lun: Int32,
-                    chap: CHAPCredentials?, targetChap: CHAPCredentials?) {
+                    chap: CHAPCredentials?, targetChap: CHAPCredentials?, interface: String? = nil) {
+            self.interface = interface
             self.portal = portal
             self.target = target
             self.lun = lun
@@ -182,15 +188,21 @@ public final class Initiator {
 
         public func withMutualCHAP(_ credentials: CHAPCredentials?) -> TargetURL {
             TargetURL(portal: portal, target: target, lun: lun,
-                      chap: chap, targetChap: credentials ?? targetChap)
+                      chap: chap, targetChap: credentials ?? targetChap, interface: interface)
         }
 
         public func withCHAP(_ credentials: CHAPCredentials) -> TargetURL {
             TargetURL(portal: portal, target: target, lun: lun,
-                      chap: credentials, targetChap: targetChap)
+                      chap: credentials, targetChap: targetChap, interface: interface)
         }
 
-        public var description: String { "\(target) lun \(lun) @ \(portal)" }
+        /// The same LUN by another way.
+        public func through(_ path: NetworkPath) -> TargetURL {
+            TargetURL(portal: path.address, target: target, lun: lun,
+                      chap: chap, targetChap: targetChap, interface: path.interface)
+        }
+
+        public var description: String { "\(target) lun \(lun) @ \(portal)" + (interface.map { " on \($0)" } ?? "") }
     }
 
     /// Parses a full iSCSI URL with libiscsi's own parser.
@@ -229,6 +241,9 @@ public final class Initiator {
     public func connect(to url: TargetURL) throws {
         if let mutual = url.targetChap {
             try check(iscsi_set_target_username_pwd(context, mutual.username, mutual.password))
+        }
+        if let interface = url.interface {
+            _ = interface.withCString { iscsi_set_bind_interfaces(context, UnsafeMutablePointer(mutating: $0)) }
         }
         try connect(portal: url.portal, target: url.target, lun: url.lun, chap: url.chap)
     }

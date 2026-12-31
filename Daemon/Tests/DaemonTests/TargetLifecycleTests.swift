@@ -232,6 +232,64 @@ final class TargetLifecycleTests: XCTestCase, @unchecked Sendable {
         XCTAssertGreaterThan(try XCTUnwrap(activity.response), 0.1, "the time without a session counts")
     }
 
+    /// Two addresses of one target, which a relay for each can cut.
+    func testTwoPathsAndOneIsLost() throws {
+        let port = try server()
+        let relays = try (0..<2).map { _ in try relay(to: port) }
+        try Data(#"""
+            {"targets":[{"url":"iscsi://127.0.0.1:\#(relays[0].port)/iqn.test:a/0","interface":"lo0",
+                         "paths":[{"address":"127.0.0.1:\#(relays[1].port)","interface":"lo0"},
+                                  {"address":"127.0.0.1:\#(port)","interface":"none9"}]}]}
+            """#.utf8).write(to: config)
+        try start()
+        XCTAssertTrue(wait { target("a")?.paths == [true, true, false] }, "\(String(describing: target("a")))")
+        for _ in 0..<20 { XCTAssertTrue(reads(0)) }
+        XCTAssertEqual(target("a")?.activity?.reconnections, 0)
+        relays[0].process.terminate()
+        XCTAssertTrue(wait { target("a")?.paths == [false, true, false] })
+        XCTAssertTrue(reads(0))
+        XCTAssertEqual(target("a")?.state, .connected)
+        XCTAssertEqual(target("a")?.activity?.reconnections, 0, "nothing was on the wire")
+        let waiting = (0..<30).map { _ in driver.read(0) }
+        relays[1].process.terminate()
+        XCTAssertTrue(wait { target("a")?.state == .reconnecting })
+        _ = try relay(to: port, from: relays[0].port)
+        XCTAssertTrue(wait(20) { target("a")?.paths?[0] == true })
+        XCTAssertTrue(wait(20) { waiting.allSatisfy { driver.outcome($0) == true } })
+        XCTAssertTrue(reads(0))
+    }
+
+    func testAnInterfaceThatIsNotThere() throws {
+        try Data(#"{"targets":[{"url":"iscsi://127.0.0.1:\#(try server())/iqn.test:a/0","interface":"none9"}]}"#.utf8)
+            .write(to: config)
+        try start()
+        XCTAssertTrue(wait { target("a")?.problem?.contains("interface") == true }, "\(String(describing: target("a")))")
+    }
+
+    private func relay(to port: Int, from own: Int = 0) throws -> (process: Process, port: Int) {
+        let process = Process(), output = Pipe()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+        process.arguments = ["-u", "-c", """
+            import socket, threading
+            l = socket.create_server(("127.0.0.1", \(own))); print(l.getsockname()[1])
+            def copy(a, b):
+                try:
+                    while data := a.recv(65536): b.sendall(data)
+                except OSError: pass
+                for s in (a, b):
+                    try: s.shutdown(socket.SHUT_RDWR)
+                    except OSError: pass
+            while True:
+                a, _ = l.accept(); b = socket.create_connection(("127.0.0.1", \(port)))
+                for pair in ((a, b), (b, a)): threading.Thread(target=copy, args=pair, daemon=True).start()
+            """]
+        process.standardOutput = output
+        try process.run()
+        servers.append(process)
+        let text = String(decoding: output.fileHandleForReading.availableData, as: UTF8.self)
+        return (process, try XCTUnwrap(Int(text.trimmingCharacters(in: .whitespacesAndNewlines))))
+    }
+
     func testActivityCountsWhatReachedTheTarget() throws {
         try list([("a", try server())])
         try start()

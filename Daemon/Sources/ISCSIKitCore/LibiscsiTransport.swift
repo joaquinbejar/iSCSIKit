@@ -11,23 +11,26 @@ extension Initiator.TargetURL {
 
     /// The same LUN on the same Mac always logs in with the same ISID, so even
     /// a restarted daemon takes over the session of the one that died.
-    public var sessionID: UInt32 {
+    /// Sessions at the same time need one each, or the target would close one to
+    /// open the other.
+    public func sessionID(_ number: Int = 0) -> UInt32 {
         var id = [UInt8](repeating: 0, count: 16)
         var wait = timespec(tv_sec: 1, tv_nsec: 0)
         gethostuuid(&id, &wait)
-        let digest = SHA256.hash(data: Data(id) + Data("\(target)\n\(lun)".utf8))
+        let digest = SHA256.hash(data: Data(id) + Data("\(target)\n\(lun)\(number == 0 ? "" : "\n\(number)")".utf8))
         return digest.prefix(3).reduce(0) { $0 << 8 | UInt32($1) }
     }
 }
 
 /// `SCSITransport` over one libiscsi context, driven by dispatch sources on the
 /// session's queue. All calls must come from that queue.
-public final class LibiscsiTransport: SCSITransport {
+public final class LibiscsiTransport: PathTransport {
     static let loginTimeout: Int32 = 5
     /// One ping per second; this many without an answer means a dead peer.
     static let maxUnansweredPings = 10
 
     private let url: Initiator.TargetURL
+    private let session: Int
     private let queue: DispatchQueue
     private var initiator: Initiator?
     private var reader: DispatchSourceRead?
@@ -42,9 +45,10 @@ public final class LibiscsiTransport: SCSITransport {
     /// - Parameter endEarlierCommands: make the target confirm, at every login,
     ///   that nothing sent before is left to run. Needed to write. It ends the
     ///   commands of every initiator, so the LUN must not be shared.
-    public init(url: Initiator.TargetURL, queue: DispatchQueue, endEarlierCommands: Bool,
+    public init(url: Initiator.TargetURL, session: Int = 0, queue: DispatchQueue, endEarlierCommands: Bool,
                 onLogin: @escaping (Initiator) throws -> Void = { _ in }) {
         self.url = url
+        self.session = session
         self.queue = queue
         self.endEarlierCommands = endEarlierCommands
         self.onLogin = onLogin
@@ -53,15 +57,24 @@ public final class LibiscsiTransport: SCSITransport {
     deinit { close() }
 
     public func login() throws {
+        try prepare()
+        try activate()
+    }
+
+    public func prepare() throws {
         let fresh = try Initiator()
-        try fresh.prepareManagedSession(isid: url.sessionID, loginTimeout: Self.loginTimeout)
+        try fresh.prepareManagedSession(isid: url.sessionID(session), loginTimeout: Self.loginTimeout)
         try fresh.connect(to: url)
         try Self.discardOutputOnClose(fresh.fileDescriptor)
         try onLogin(fresh)
         if endEarlierCommands { try fresh.endEarlierCommands(lun: url.lun) }
         fresh.timeout = 0  // the worker owns the deadlines of its commands
         initiator = fresh
-        try attach(fresh.fileDescriptor)
+    }
+
+    public func activate() throws {
+        guard let initiator else { throw ISCSIError.libiscsi("not connected") }
+        try attach(initiator.fileDescriptor)
         update()
     }
 
