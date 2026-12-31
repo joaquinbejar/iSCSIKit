@@ -1,5 +1,18 @@
 import Foundation
 
+/// A way to a target: another address of the NAS, another interface of this Mac.
+public struct NetworkPath: Codable, Equatable, Hashable, Sendable {
+    /// host or host:port
+    public var address: String
+    /// BSD name. Nil: macOS chooses.
+    public var interface: String?
+
+    public init(address: String, interface: String? = nil) {
+        self.address = address
+        self.interface = interface
+    }
+}
+
 /// How the app talks to the daemon: one JSON line each way over a Unix socket
 /// beside the target list, for the same user only. No passwords travel here.
 /// The app compiles this file too.
@@ -34,6 +47,8 @@ public enum Control {
         public var volumes: [String] = []
         /// Nil while it is not connected.
         public var activity: Activity?
+        /// Whether each path works, in the order of the list. Nil with only one.
+        public var paths: [Bool]?
 
         public init(key: String, state: State, problem: String? = nil) {
             self.key = key

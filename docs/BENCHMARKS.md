@@ -1,5 +1,32 @@
 # Benchmarks
 
+## Version 1.2.0 over 10 gigabit Ethernet
+
+31 December 2026: Mac Studio M4, macOS 27.3.1, driver 48, and the disposable LUN
+(16 GiB) of an ASUSTOR AS6508T. The Mac had other work, with a load of 7 to 10 on
+16 cores. Each figure is the median of three runs through an APFS volume, without
+the cache of macOS. The NAS can have served reads from its own cache.
+
+| Workload | One path | Two paths, same cable |
+|---|---:|---:|
+| Write 1 MiB, sequential, with `F_FULLFSYNC` at the end of 1 GiB | 308 MiB/s | 352 MiB/s |
+| Read 1 MiB, sequential, one reader | 312 MiB/s | 317 MiB/s |
+| Read 1 MiB, sequential, eight readers | 1120 MiB/s | 1108 MiB/s |
+| Read 4 KiB, random, one reader | 1725 IOPS | 1690 IOPS |
+| Read 4 KiB, random, 32 readers | 13267 IOPS | 12274 IOPS |
+
+Eight readers fill the network. A second path over the same cable adds no speed,
+and costs little. Paths over different networks were not measured.
+
+Without the driver, one read at a time (`iscsikitd bench`, best of two runs):
+
+| I/O size | MiB/s | Average |
+|---:|---:|---:|
+| 16 KiB | 49.7 | 0.31 ms |
+| 64 KiB | 130.0 | 0.48 ms |
+| 256 KiB | 310.3 | 0.81 ms |
+| 1 MiB | 500.3 | 2.00 ms |
+
 ## Transfer size in build 44
 
 On macOS 27.3.1 the software controller advertised 256 segments and a

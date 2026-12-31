@@ -104,13 +104,21 @@ MainActor.assumeIsolated {
     let quiet = Updates(current: "0.7.0", defaults: UserDefaults(suiteName: suite + "q")!) { throw URLError(.notConnectedToInternet) }
     Task { await updates.checkIfDue(); await quiet.check() }; pump(0.5)
     let es = lang == "es"
+    let installer = UpdateInstaller(app: dir.appendingPathComponent("iSCSIKit.app"), current: "0.7.0", defaults: ud)
+    precondition(!installer.canInstall)
+    try! FileManager.default.createDirectory(at: dir.appendingPathComponent("iSCSIKit.app"), withIntermediateDirectories: true)
+    precondition(installer.canInstall)
+    for (file, id) in [(URL(fileURLWithPath: helper), nil), (URL(fileURLWithPath: "/System/Applications/Calculator.app"), "com.apple.calculator")] as [(URL, String?)] {
+        do { try UpdateInstaller.check(file, identifier: id); fatalError("accepted \(file.path)") } catch {}
+    }
+    for (address, ok) in [("nas", true), ("10.0.0.2:3260", true), ("[fe80::1%en0]:3260", true), ("a/b", false), ("me@nas", false), ("", false), ("nas:", false)] { precondition(NetworkPath.isValid(address) == ok, address) }
     @MainActor func has(_ w: NSWindow, _ name: String, _ texts: String...) {
         for text in texts where !shows(w, text) { print("FAIL \(name) does not show \(text): \(windowText())"); Result.failures += 1 }
         shot(w, "\(lang)-\(name)")
     }
     @MainActor func main(_ store: TargetStore, _ daemon: DaemonController, _ updates: Updates, _ ext: ExtensionManager, _ look: NSAppearance.Name = .aqua,
                          _ size: NSSize = NSSize(width: 760, height: 520), details: UUID? = nil) -> NSWindow {
-        window(ContentView(store: store, daemon: daemon, updates: updates, details: details).environmentObject(ext), look, size)
+        window(ContentView(store: store, daemon: daemon, updates: updates, details: details).environmentObject(ext).environmentObject(installer), look, size)
     }
     for (n, look) in [("light", NSAppearance.Name.aqua), ("dark", .darkAqua)] {
         has(main(store, daemon, updates, ext, look, NSSize(width: 760, height: 720)), "main-\(n)", "46 MB/s", es ? "Dejar de reintentar" : "Stop Trying", es ? "Lectura y escritura" : "Read and write", "0.10.0")
@@ -119,6 +127,11 @@ MainActor.assumeIsolated {
     }
     has(main(store, daemon, quiet, ext, .aqua, NSSize(width: 640, height: 480)), "narrow", "46 MB/s")
     has(window(ActivityView(key: busy, store: store, daemon: daemon), .aqua, NSSize(width: 440, height: 600)), "activity-narrow", "46 MB/s")
+    store.setInterface("en99", for: store.targets[0]); store.setPaths([.init(address: "10.0.8.2:3260", interface: nil)], for: store.targets[0])
+    reply.targets[0].paths = [true, false]
+    let pathsDaemon = DaemonController(config: path, daemonPath: helper, preview: reply, history: [busy: samples])
+    has(window(DiskDetails(target: store.targets[0], store: store, daemon: pathsDaemon) { _ in }, .aqua, NSSize(width: 316, height: 1240)), "panel-paths", es ? "no funciona" : "not working", es ? "en99, no disponible" : "en99, not available")
+    store.setInterface(nil, for: store.targets[0]); store.setPaths([], for: store.targets[0])
     for (i, name) in ["connected", "changed", "failed", "reconnecting", "read-only"].enumerated() {
         let w = window(DiskDetails(target: store.targets[i], store: store, daemon: daemon) { _ in }, .aqua, NSSize(width: 316, height: 840))
         has(w, "panel-\(name)", es ? "Permitir escritura" : "Allow writing")
@@ -146,7 +159,7 @@ MainActor.assumeIsolated {
     has(main(empty, off, quiet, ext), "empty", es ? "Sin discos" : "No Disks")
     has(main(store, DaemonController(config: path, daemonPath: helper, preview: Control.Reply(error: "macOS is still working with the disk. Try again.")), quiet, ext), "problem", es ? "sigue trabajando" : "still working")
     for (n, u) in [("", updates), ("-offline", quiet)] {
-        shot(window(SettingsView(daemon: daemon, updates: u).environmentObject(ext), .aqua, NSSize(width: 560, height: 620)), "\(lang)-settings\(n)")
+        shot(window(SettingsView(daemon: daemon, updates: u).environmentObject(ext).environmentObject(installer), .aqua, NSSize(width: 560, height: 620)), "\(lang)-settings\(n)")
     }
     let size = NSSize(width: 520, height: 600)
     @MainActor func sheet() -> NSWindow { window(AddTargetView(store: empty, daemon: daemon), .aqua, size) }

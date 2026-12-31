@@ -1673,6 +1673,9 @@ iscsi_set_tcp_syncnt(struct iscsi_context *iscsi, int value);
 EXTERN void
 iscsi_set_bind_interfaces(struct iscsi_context *iscsi, char * interfaces);
 
+/* iSCSIKit: the tag of the portal group plus one; 0 if the target did not say. */
+EXTERN int iscsi_get_portal_group(struct iscsi_context *iscsi);
+
 /*
  * This function is to disable auto reconnect logic.
  *

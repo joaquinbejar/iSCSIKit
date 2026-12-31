@@ -33,6 +33,12 @@ struct DiskSummary {
         case .disconnected where isReplaced:
             (mark, title, detail) = (.attention, replaced, problem
                                      ?? String(localized: "Disconnected. See its details to accept the new disk."))
+        // The others are tried right after the first one.
+        case .connected where status?.paths?.contains(false) == true
+            && status?.activity.map({ $0.since < Date(timeIntervalSinceNow: -10) }) == true:
+            isProblem = true
+            (mark, title, detail) = (.attention, String(localized: "Connected"),
+                                     problem ?? String(localized: "One of its network paths does not work"))
         case .connected:
             (mark, title, detail) = (.ok, String(localized: "Connected"), problem ?? status.flatMap(Self.place))
         case .disconnected:

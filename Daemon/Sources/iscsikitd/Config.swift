@@ -19,10 +19,21 @@ struct DaemonConfig: Codable {
         var secretsInKeychain: Bool?
         /// Overrides the file's own `allowWrites` for this target.
         var allowWrites: Bool?
+        /// The interface of this Mac for the address in `url`.
+        var interface: String?
+        /// Other ways to the same LUN, used at the same time.
+        var paths: [NetworkPath]?
+
+        /// Every way to the LUN; the one in `url` goes first.
+        func resolveAll(_ parser: Initiator) throws -> [Initiator.TargetURL] {
+            let main = try resolve(parser)
+            return [main] + (paths ?? []).prefix(MultipathTransport.maxPaths - 1).map(main.through)
+        }
 
         func resolve(_ parser: Initiator, keychain: (UUID) throws -> TargetSecrets? = TargetKeychain.load)
         throws -> Initiator.TargetURL {
             var result = try parser.parseURL(url)
+            result.interface = interface
             var secrets = TargetSecrets(mutualPassword: mutualPassword)
             if secretsInKeychain == true {
                 guard let id, let stored = try keychain(id) else {

@@ -32,6 +32,7 @@ struct DiskDetails: View {
                         .foregroundStyle(.secondary)
                         .textSelection(.enabled)
                 }
+                NetworkPathsView(target: target, store: store, status: status, canEdit: canEdit)
                 Button("Remove…", role: .destructive) { ask(.remove(target)) }
                     .foregroundStyle(canEdit ? Color.statusError : .secondary)
                     .disabled(!canEdit)

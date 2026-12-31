@@ -7,6 +7,7 @@ enum Confirmation {
 
 struct ContentView: View {
     @EnvironmentObject private var extensionManager: ExtensionManager
+    @EnvironmentObject private var installer: UpdateInstaller
     @Environment(\.openWindow) private var openWindow
     @ObservedObject var store: TargetStore
     @ObservedObject var daemon: DaemonController
@@ -188,10 +189,11 @@ struct ContentView: View {
                         Notice(mark: .error, detail: problem.text) {}
                     }
                 }
-                if let version = updates.available, let page = updates.page {
-                    Notice(mark: .info, title: String(localized: "Version \(version) is available"),
-                           detail: String(localized: "Before you replace the app, disconnect all the disks and turn off “Connect at login”.")) {
-                        Button("Show Download") { NSWorkspace.shared.open(page) }
+                if let version = updates.available {
+                    Notice(mark: installer.phase == nil ? .info : .busy,
+                           title: String(localized: "Version \(version) is available"),
+                           detail: UpdateButton.detail(installer)) {
+                        UpdateButton(updates: updates, daemon: daemon)
                     }
                 }
             }
@@ -409,4 +411,5 @@ struct ContentView: View {
     ContentView(store: TargetStore(path: path, defaults: UserDefaults(suiteName: "iSCSIKit-preview")!),
                 daemon: DaemonController(config: path, preview: Control.Reply()), updates: Updates())
         .environmentObject(ExtensionManager())
+        .environmentObject(UpdateInstaller())
 }

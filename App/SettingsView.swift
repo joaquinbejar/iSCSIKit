@@ -2,6 +2,7 @@ import SwiftUI
 
 struct SettingsView: View {
     @EnvironmentObject private var extensionManager: ExtensionManager
+    @EnvironmentObject private var installer: UpdateInstaller
     @ObservedObject var daemon: DaemonController
     @ObservedObject var updates: Updates
     @State private var collecting = false
@@ -29,8 +30,11 @@ struct SettingsView: View {
                 HStack {
                     Button("Look Now") { Task { await updates.check() } }
                         .disabled(updates.isChecking)
-                    if updates.available != nil {
-                        UpdateView(updates: updates)
+                    if let version = updates.available {
+                        Message(installer.phase == nil ? .info : .busy, UpdateButton.detail(installer)
+                                ?? String(localized: "Version \(version) is available"))
+                        Spacer()
+                        UpdateButton(updates: updates, daemon: daemon)
                     } else if let message = updates.message {
                         Text(message).foregroundStyle(.secondary)
                     }
@@ -85,16 +89,41 @@ struct SettingsView: View {
     }
 }
 
-struct UpdateView: View {
+/// What to do about a new version, and how it goes.
+struct UpdateButton: View {
     @ObservedObject var updates: Updates
+    @ObservedObject var daemon: DaemonController
+    @EnvironmentObject private var installer: UpdateInstaller
+    @State private var asking = false
 
     var body: some View {
         if let version = updates.available, let page = updates.page {
             HStack {
-                Message(.info, String(localized: "Version \(version) is available"))
-                Spacer()
-                Button("Show Download") { NSWorkspace.shared.open(page) }
+                if installer.phase == nil, installer.canInstall {
+                    Button(installer.problem == nil ? "Install…" : "Try Again…") { asking = true }
+                        .disabled(daemon.isChangingMode)
+                        .confirmationDialog("Install version \(version)?", isPresented: $asking) {
+                            Button("Install and Reopen") { Task { await installer.install(version, daemon: daemon) } }
+                            Button("Cancel", role: .cancel) {}
+                        } message: {
+                            Text("iSCSIKit disconnects the disks, replaces the app and opens it again. Then it connects them again. Close the files that you have open on them first.")
+                        }
+                }
+                if installer.phase == nil, !installer.canInstall || installer.problem != nil {
+                    Button("Show Download") { NSWorkspace.shared.open(page) }
+                }
             }
+        }
+    }
+
+    static func detail(_ installer: UpdateInstaller) -> String? {
+        switch installer.phase {
+        case .downloading: String(localized: "Downloading it…")
+        case .checking: String(localized: "Checking its signature…")
+        case .disconnecting: String(localized: "Disconnecting the disks first…")
+        case .replacing: String(localized: "Replacing the app…")
+        case nil: installer.problem ?? (installer.canInstall ? nil
+            : String(localized: "Before you replace the app, disconnect all the disks and turn off “Connect at login”."))
         }
     }
 }

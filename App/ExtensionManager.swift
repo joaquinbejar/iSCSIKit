@@ -19,10 +19,23 @@ final class ExtensionManager: NSObject, ObservableObject {
     }
 
     @Published var status: Status = .unknown
+    /// CFBundleVersion of the driver that macOS uses.
+    @Published private(set) var installedBuild: String?
+    /// Whether macOS has said if there is one.
+    private(set) var hasAnswered = false
+
+    static var includedBuild: String? {
+        let driver = Bundle.main.bundleURL.appendingPathComponent(
+            "Contents/Library/SystemExtensions/\(dextIdentifier).dext")
+        return Bundle(url: driver)?.infoDictionary?["CFBundleVersion"] as? String
+    }
 
     private let log = Logger(subsystem: "com.taunais.iscsikit", category: "ExtensionManager")
     private var propertiesProbe: OSSystemExtensionRequest?
     private var deactivation: OSSystemExtensionRequest?
+    /// Until it ends, the driver that macOS reports is still the old one.
+    private var activation: OSSystemExtensionRequest?
+    var isActivating: Bool { activation != nil }
 
     override init() {
         super.init()
@@ -48,6 +61,7 @@ final class ExtensionManager: NSObject, ObservableObject {
             queue: .main
         )
         request.delegate = self
+        activation = request
         OSSystemExtensionManager.shared.submitRequest(request)
     }
 
@@ -78,6 +92,9 @@ extension ExtensionManager: OSSystemExtensionRequestDelegate {
     func request(_ request: OSSystemExtensionRequest,
                  foundProperties properties: [OSSystemExtensionProperties]) {
         propertiesProbe = nil
+        installedBuild = properties.first { $0.isEnabled }?.bundleVersion
+        hasAnswered = true
+        guard activation == nil else { return }
         if properties.contains(where: { $0.isEnabled }) {
             status = .activated
         } else if properties.contains(where: { $0.isAwaitingUserApproval }) {
@@ -100,17 +117,21 @@ extension ExtensionManager: OSSystemExtensionRequestDelegate {
             status = result == .willCompleteAfterReboot ? .removalPendingReboot : .removed
             return
         }
+        activation = nil
         status = .activated
+        refreshStatus()  // which one it is now
     }
 
     func request(_ request: OSSystemExtensionRequest, didFailWithError error: Error) {
         if request === propertiesProbe {
             // No extension installed yet — probe reports an error, not a lie.
             propertiesProbe = nil
-            status = .unknown
+            hasAnswered = true
+            if activation == nil { status = .unknown }
             return
         }
         if request === deactivation { deactivation = nil }
+        if request === activation { activation = nil }
         log.error("failed: \(error.localizedDescription)")
         status = .failed(error.localizedDescription)
     }

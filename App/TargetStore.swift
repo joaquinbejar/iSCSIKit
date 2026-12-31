@@ -11,6 +11,15 @@ struct ISCSITarget: Identifiable, Codable, Equatable {
     var secretsInKeychain: Bool?
     /// nil: as the daemon config says for every target.
     var allowWrites: Bool?
+    /// The interface of this Mac for the address in `url`. Nil: macOS chooses.
+    var interface: String?
+    /// Other ways to the same LUN.
+    var paths: [NetworkPath]?
+
+    /// The address of the NAS.
+    var portal: String {
+        String(displayAddress.dropFirst("iscsi://".count).prefix { $0 != "/" })
+    }
 
     /// The URL without the CHAP user and password. A password may contain any
     /// character, "/" included, and an IQN never contains "@".
@@ -120,6 +129,18 @@ final class TargetStore: ObservableObject {
 
     func allowsWrites(_ target: ISCSITarget) -> Bool {
         target.allowWrites ?? (readConfig()?["allowWrites"] as? Bool ?? false)
+    }
+
+    func setInterface(_ interface: String?, for target: ISCSITarget) {
+        guard let index = targets.firstIndex(where: { $0.id == target.id }) else { return }
+        targets[index].interface = interface
+        save()
+    }
+
+    func setPaths(_ paths: [NetworkPath], for target: ISCSITarget) {
+        guard let index = targets.firstIndex(where: { $0.id == target.id }) else { return }
+        targets[index].paths = paths.isEmpty ? nil : paths
+        save()
     }
 
     func setAllowsWrites(_ allowed: Bool, for target: ISCSITarget) {

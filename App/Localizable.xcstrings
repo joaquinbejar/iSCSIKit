@@ -31,6 +31,26 @@
         }
       }
     },
+    "%@, not available": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@, no disponible"
+          }
+        }
+      }
+    },
+    "%@, not working": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@, no funciona"
+          }
+        }
+      }
+    },
     "%@/s": {
       "localizations": {
         "es": {
@@ -163,6 +183,26 @@
         }
       }
     },
+    "Add Path": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Añadir camino"
+          }
+        }
+      }
+    },
+    "Add Path…": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Añadir camino…"
+          }
+        }
+      }
+    },
     "Add a LUN of your NAS to use it as a disk of this Mac.": {
       "localizations": {
         "es": {
@@ -253,6 +293,16 @@
         }
       }
     },
+    "Automatic": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Automática"
+          }
+        }
+      }
+    },
     "Average response": {
       "localizations": {
         "es": {
@@ -319,6 +369,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Comprueba la dirección y que el NAS esté encendido."
+          }
+        }
+      }
+    },
+    "Checking its signature…": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Comprobando su firma…"
           }
         }
       }
@@ -503,6 +563,16 @@
         }
       }
     },
+    "Disconnect the disk to change its network.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Desconecta el disco para cambiar su red."
+          }
+        }
+      }
+    },
     "Disconnect the disk to change this. Needs macOS 27.3 or later.": {
       "localizations": {
         "es": {
@@ -569,6 +639,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Disco (LUN)"
+          }
+        }
+      }
+    },
+    "Downloading it…": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Descargándola…"
           }
         }
       }
@@ -673,12 +753,52 @@
         }
       }
     },
+    "Install and Reopen": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Instalar y volver a abrir"
+          }
+        }
+      }
+    },
+    "Install version %@?": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "¿Instalar la versión %@?"
+          }
+        }
+      }
+    },
     "Installing the driver…": {
       "localizations": {
         "es": {
           "stringUnit": {
             "state": "translated",
             "value": "Instalando el controlador…"
+          }
+        }
+      }
+    },
+    "Install…": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Instalar…"
+          }
+        }
+      }
+    },
+    "Interface": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Interfaz"
           }
         }
       }
@@ -835,6 +955,26 @@
         }
       }
     },
+    "Network": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Red"
+          }
+        }
+      }
+    },
+    "Network paths": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Caminos de red"
+          }
+        }
+      }
+    },
     "No Disks": {
       "localizations": {
         "es": {
@@ -902,6 +1042,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Desactivada por defecto. Actívala solo si ningún otro ordenador usa este LUN. Requiere macOS 27.3 o posterior."
+          }
+        }
+      }
+    },
+    "One of its network paths does not work": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Uno de sus caminos de red no funciona"
           }
         }
       }
@@ -1016,12 +1166,42 @@
         }
       }
     },
+    "Remove This Path": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Quitar este camino"
+          }
+        }
+      }
+    },
+    "Remove the path %@": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Quitar el camino %@"
+          }
+        }
+      }
+    },
     "Remove…": {
       "localizations": {
         "es": {
           "stringUnit": {
             "state": "translated",
             "value": "Eliminar…"
+          }
+        }
+      }
+    },
+    "Replacing the app…": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reemplazando la app…"
           }
         }
       }
@@ -1247,6 +1427,16 @@
         }
       }
     },
+    "The app could not be replaced: %@": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se ha podido reemplazar la app: %@"
+          }
+        }
+      }
+    },
     "The background process is missing: %@": {
       "localizations": {
         "es": {
@@ -1344,6 +1534,37 @@
           "stringUnit": {
             "state": "translated",
             "value": "El nombre o la dirección IP del NAS, o una dirección iscsi:// completa."
+          }
+        }
+      }
+    },
+    "The network interface chosen for this disk is not available.": {
+      "extractionState": "manual",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La interfaz de red elegida para este disco no está disponible."
+          }
+        }
+      }
+    },
+    "The new version could not be downloaded. Check your Internet connection.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se ha podido descargar la nueva versión. Comprueba la conexión a Internet."
+          }
+        }
+      }
+    },
+    "The new version could not be opened.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se ha podido abrir la nueva versión."
           }
         }
       }
@@ -1542,6 +1763,16 @@
         }
       }
     },
+    "Try Again…": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Volver a intentarlo…"
+          }
+        }
+      }
+    },
     "Updates": {
       "localizations": {
         "es": {
@@ -1592,6 +1823,46 @@
         }
       }
     },
+    "Version %@ needs macOS %@ or later.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La versión %1$@ necesita macOS %2$@ o posterior."
+          }
+        }
+      }
+    },
+    "What was downloaded does not have the signature of iSCSIKit. It was not installed.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Lo que se ha descargado no tiene la firma de iSCSIKit. No se ha instalado."
+          }
+        }
+      }
+    },
+    "What was downloaded is not version %@.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Lo que se ha descargado no es la versión %@."
+          }
+        }
+      }
+    },
+    "With another address of the NAS or another interface of this Mac, the disk goes on working if one of them fails.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Con otra dirección del NAS u otra interfaz de este Mac, el disco sigue funcionando si una de ellas falla."
+          }
+        }
+      }
+    },
     "Write": {
       "localizations": {
         "es": {
@@ -1628,6 +1899,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Tus targets se conectan al iniciar sesión, sin abrir la app. Los que desconectes siguen desconectados."
+          }
+        }
+      }
+    },
+    "iSCSIKit disconnects the disks, replaces the app and opens it again. Then it connects them again. Close the files that you have open on them first.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "iSCSIKit desconecta los discos, reemplaza la app y la vuelve a abrir. Después los conecta de nuevo. Antes, cierra los archivos que tengas abiertos en ellos."
           }
         }
       }

@@ -253,26 +253,91 @@ final class DaemonController: ObservableObject {
     /// Only one daemon can use the driver, so the present one stops first. If a
     /// disk is busy nothing changes.
     func setConnectsAtLogin(_ on: Bool) {
-        guard !isChangingMode, on != (agentStatus == .enabled) else { return }
+        guard !isChangingMode else { return }
+        Task { await changeMode(on) }
+    }
+
+    @discardableResult private func changeMode(_ on: Bool) async -> Bool {
+        guard on != (agentStatus == .enabled) else { return true }
+        guard !isChangingMode else { return false }
         isChangingMode = true
         problem = nil
-        Task {
-            defer { isChangingMode = false }
-            // A running agent is stopped through launchd: unregistering it alone
-            // could kill it during a flush.
-            let ready = await on ? stopAndWait() : Task.detached { AgentShutdown.prepare() }.value
-            guard ready, process == nil, AgentShutdown.activity() == .idle else {
-                problem = Problem(text: reply?.error.map(Self.localized)
-                    ?? String(localized: "The disks could not be disconnected. Close the files in use on them and try again."))
-                return
+        defer { isChangingMode = false }
+        guard await letGo(agent: !on) else { return false }
+        do {
+            if on { try agent.register() } else { try await agent.unregister() }
+            logger.info("login agent \(on ? "registered" : "removed")")
+            return true
+        } catch {
+            problem = Problem(text: error.localizedDescription)
+            return false
+        }
+    }
+
+    /// What to put back after an update.
+    struct Paused: Codable, Equatable {
+        var atLogin = false
+        var connected: [String] = []
+    }
+
+    /// Lets every disk go and leaves no daemon, before the app is replaced. Nil,
+    /// with `problem` set, if a disk is in use: nothing changes then. After it,
+    /// the app ends or calls `resume`.
+    func pause() async -> Paused? {
+        guard !isChangingMode else { return nil }
+        isChangingMode = true
+        problem = nil
+        let paused = Paused(atLogin: agentStatus == .enabled,
+                            connected: (reply?.targets ?? []).filter { $0.state != .disconnected }.map(\.key))
+        do {
+            guard await letGo(agent: paused.atLogin) else {
+                isChangingMode = false
+                return nil
             }
-            do {
-                if on { try agent.register() } else { try await agent.unregister() }
-                logger.info("login agent \(on ? "registered" : "removed")")
-            } catch {
-                problem = Problem(text: error.localizedDescription)
+            if paused.atLogin { try await agent.unregister() }
+            return paused
+        } catch {
+            isChangingMode = false
+            reconnect(paused.connected)
+            problem = Problem(text: error.localizedDescription)
+            return nil
+        }
+    }
+
+    /// False, with `problem` set, if it does not connect at login as before.
+    @discardableResult func resume(_ paused: Paused) async -> Bool {
+        isChangingMode = false
+        // Its daemon connects what was connected.
+        if paused.atLogin { return await changeMode(true) }
+        reconnect(paused.connected)
+        return true
+    }
+
+    private func reconnect(_ keys: [String]) {
+        guard !keys.isEmpty else { return }
+        if reply == nil { start() }
+        Task {
+            defer { starting = false }
+            for key in keys {
+                for _ in 0..<40 {
+                    if await send(.init(.connect, target: key)) || process == nil { break }
+                    try? await Task.sleep(for: .milliseconds(250))
+                }
             }
         }
+    }
+
+    /// False, with `problem` set, if a disk is in use.
+    private func letGo(agent: Bool) async -> Bool {
+        // A running agent is stopped through launchd: unregistering it alone
+        // could kill it during a flush.
+        let ready = await agent ? Task.detached { AgentShutdown.prepare() }.value : stopAndWait()
+        guard ready, process == nil, AgentShutdown.activity() == .idle else {
+            problem = Problem(text: reply?.error.map(Self.localized)
+                ?? String(localized: "The disks could not be disconnected. Close the files in use on them and try again."))
+            return false
+        }
+        return true
     }
 
     private func stopAndWait() async -> Bool {
@@ -288,13 +353,15 @@ final class DaemonController: ObservableObject {
         return process == nil && reply == nil
     }
 
-    func changeDriver(_ change: () -> Void) {
-        guard !usesDriver else { return }
+    /// Whether it could be asked for.
+    @discardableResult func changeDriver(_ change: () -> Void) -> Bool {
+        guard !usesDriver else { return false }
         guard AgentShutdown.activity() == .idle else {
             problem = Problem(text: String(localized: "A disk or a program is still using the driver."))
-            return
+            return false
         }
         problem = nil
         change()
+        return true
     }
 }

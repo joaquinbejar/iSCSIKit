@@ -98,6 +98,7 @@ def receive(s, n):
 
 
 connections = 0
+sessions = {}  # ISID -> its connection
 
 
 class Connection:
@@ -113,6 +114,7 @@ class Connection:
         self.burst = 262144
         self.challenge = None
         self.authenticated = not args.chap
+        self.replaced = False
 
     def send(self, opcode, flags, itt, status=0, data=b"", ttt=0, tail=b"", isid=b"\0" * 8, count=True,
              response=0):
@@ -191,9 +193,19 @@ class Connection:
             elif key in ("DefaultTime2Wait", "DefaultTime2Retain", "MaxOutstandingR2T",
                          "MaxConnections", "ErrorRecoveryLevel"):
                 answer.append(f"{key}={value}")
+        if b"InitiatorName=" in data:
+            answer.append("TargetPortalGroupTag=1")
         full = h[1] & 0x83 == 0x83
         if full:
             say("login " + h[8:14].hex())
+            with lock:
+                old, sessions[h[8:14]] = sessions.get(h[8:14]), self
+            if old and old is not self:  # session reinstatement (RFC 7143, 6.3.5)
+                old.replaced = True
+                try:
+                    old.s.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass
         self.send(0x23, h[1] & 0x8F, struct.unpack(">I", h[16:20])[0],
                   data="".join(a + "\0" for a in answer).encode(),
                   isid=h[8:14] + (b"\0\1" if full else b"\0\0"))
@@ -349,6 +361,8 @@ class Connection:
                 h = receive(self.s, 48)
                 n = int.from_bytes(h[5:8], "big")
                 data = receive(self.s, n + -n % 4)[:n]
+                if self.replaced:
+                    break
                 op = h[0] & 0x3F
                 if self.silent:
                     continue

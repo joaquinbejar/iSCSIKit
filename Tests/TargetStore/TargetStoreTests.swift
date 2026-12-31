@@ -116,6 +116,15 @@ struct TargetStoreTests {
         precondition(!store.allowsWrites(target), "a new target starts read only")
         store.setAllowsWrites(true, for: target)
         try check((f.config()["targets"] as! [[String: Any]])[0]["allowWrites"] as? Bool == true)
+        store.setInterface("en0", for: target)
+        store.setPaths([.init(address: "10.0.0.2:3261", interface: "en1"), .init(address: "nas.local")], for: target)
+        let entry = try (f.config()["targets"] as! [[String: Any]])[0]
+        precondition(entry["interface"] as? String == "en0" && store.targets[0].portal == "host")
+        precondition((entry["paths"] as! [[String: String]]) == [["address": "10.0.0.2:3261", "interface": "en1"], ["address": "nas.local"]])
+        store.setPaths([], for: target)
+        store.setInterface(nil, for: target)
+        let plain = try (f.config()["targets"] as! [[String: Any]])[0]
+        precondition(plain["paths"] == nil && plain["interface"] == nil)
         store.remove(target)
         precondition(f.keychain.items.isEmpty && store.targets.isEmpty)
     }

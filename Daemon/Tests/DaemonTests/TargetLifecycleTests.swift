@@ -85,6 +85,7 @@ final class TargetLifecycleTests: XCTestCase, @unchecked Sendable {
     private let lock = NSLock()
     private var busy: [UInt64: String] = [:]
     private var exits: [Int32] = []
+    private var unmounted: Set<UInt64> = []
 
     private var config: URL { dir.appendingPathComponent("targets.json") }
 
@@ -137,11 +138,13 @@ final class TargetLifecycleTests: XCTestCase, @unchecked Sendable {
             },
             disks: .init(snapshot: { [self] slots in
                 driver.disks.intersection(slots).sorted().map {
-                    .init(target: $0, disk: "disk9\($0)", name: "disk9\($0)s1", id: $0, mountPoint: "/Volumes/T\($0)")
+                    .init(target: $0, disk: "disk9\($0)", name: "disk9\($0)s1", id: $0,
+                          mountPoint: lock.withLock { unmounted }.contains($0) ? nil : "/Volumes/T\($0)")
                 }
             }, prepare: { [self] slots, unreachable in
                 (driver.disks.isEmpty ? nil : unreachable(slots)) ?? lock.withLock { slots.compactMap { busy[$0] }.first }
             }),
+            limits: .init(longOutage: 2_000, settle: 1_500),
             exit: { [self] code in lock.withLock { exits.append(code) } })
         try pump.start(.file(config), idle: idle)
     }
@@ -230,6 +233,94 @@ final class TargetLifecycleTests: XCTestCase, @unchecked Sendable {
         let activity = try XCTUnwrap(target("a")?.activity)
         XCTAssertEqual(activity.reconnections, 1, "however many logins it took")
         XCTAssertGreaterThan(try XCTUnwrap(activity.response), 0.1, "the time without a session counts")
+    }
+
+    /// Two addresses of one target, which a relay for each can cut.
+    func testTwoPathsAndOneIsLost() throws {
+        let port = try server()
+        let relays = try (0..<2).map { _ in try relay(to: port) }
+        try Data(#"""
+            {"targets":[{"url":"iscsi://127.0.0.1:\#(relays[0].port)/iqn.test:a/0","interface":"lo0",
+                         "paths":[{"address":"127.0.0.1:\#(relays[1].port)","interface":"lo0"},
+                                  {"address":"127.0.0.1:\#(port)","interface":"none9"}]}]}
+            """#.utf8).write(to: config)
+        try start()
+        XCTAssertTrue(wait { target("a")?.paths == [true, true, false] }, "\(String(describing: target("a")))")
+        for _ in 0..<20 { XCTAssertTrue(reads(0)) }
+        XCTAssertEqual(target("a")?.activity?.reconnections, 0)
+        relays[0].process.terminate()
+        XCTAssertTrue(wait { target("a")?.paths == [false, true, false] })
+        XCTAssertTrue(reads(0))
+        XCTAssertEqual(target("a")?.state, .connected)
+        XCTAssertEqual(target("a")?.activity?.reconnections, 0, "nothing was on the wire")
+        let waiting = (0..<30).map { _ in driver.read(0) }
+        relays[1].process.terminate()
+        XCTAssertTrue(wait { target("a")?.state == .reconnecting })
+        _ = try relay(to: port, from: relays[0].port)
+        XCTAssertTrue(wait(20) { target("a")?.paths?[0] == true })
+        XCTAssertTrue(wait(20) { waiting.allSatisfy { driver.outcome($0) == true } })
+        XCTAssertTrue(reads(0))
+    }
+
+    func testAnInterfaceThatIsNotThere() throws {
+        try Data(#"{"targets":[{"url":"iscsi://127.0.0.1:\#(try server())/iqn.test:a/0","interface":"none9"}]}"#.utf8)
+            .write(to: config)
+        try start()
+        XCTAssertTrue(wait { target("a")?.problem?.contains("interface") == true }, "\(String(describing: target("a")))")
+    }
+
+    private func relay(to port: Int, from own: Int = 0) throws -> (process: Process, port: Int) {
+        let process = Process(), output = Pipe()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+        process.arguments = ["-u", "-c", """
+            import socket, threading
+            l = socket.create_server(("127.0.0.1", \(own))); print(l.getsockname()[1])
+            def copy(a, b):
+                try:
+                    while data := a.recv(65536): b.sendall(data)
+                except OSError: pass
+                for s in (a, b):
+                    try: s.shutdown(socket.SHUT_RDWR)
+                    except OSError: pass
+            while True:
+                a, _ = l.accept(); b = socket.create_connection(("127.0.0.1", \(port)))
+                for pair in ((a, b), (b, a)): threading.Thread(target=copy, args=pair, daemon=True).start()
+            """]
+        process.standardOutput = output
+        try process.run()
+        servers.append(process)
+        let text = String(decoding: output.fileHandleForReading.availableData, as: UTF8.self)
+        return (process, try XCTUnwrap(Int(text.trimmingCharacters(in: .whitespacesAndNewlines))))
+    }
+
+    func testADiskThatMacOSGaveUpOnComesBack() throws {
+        let port = try server()
+        try list([("a", port)])
+        try start()
+        XCTAssertTrue(wait { target("a")?.state == .connected })
+        let since = try XCTUnwrap(target("a")?.activity?.since)
+        // Unmounted by the user: it stays so.
+        lock.withLock { unmounted = [0] }
+        XCTAssertFalse(wait(3) { target("a")?.state != .connected })
+        lock.withLock { unmounted = [] }
+        /// The connection after an outage: the same one, or a new one.
+        func outage(_ seconds: Double, lost: Bool) throws -> Date? {
+            servers.last!.terminate()
+            servers.last!.waitUntilExit()
+            XCTAssertTrue(wait { target("a")?.state == .reconnecting })
+            sleep(UInt32(seconds))
+            if lost { lock.withLock { unmounted = [0] } }
+            _ = try server(port: port)
+            XCTAssertTrue(wait(20) { target("a")?.state == .connected })
+            _ = wait(5) { target("a")?.activity?.since != since }
+            lock.withLock { unmounted = [] }
+            XCTAssertTrue(wait(20) { target("a")?.state == .connected })
+            return target("a")?.activity?.since
+        }
+        XCTAssertEqual(try outage(3, lost: false), since, "the volume is still there")
+        XCTAssertNotEqual(try outage(3, lost: true), since)
+        XCTAssertTrue(reads(0))
+        XCTAssertEqual(driver.disks, [0])
     }
 
     func testActivityCountsWhatReachedTheTarget() throws {

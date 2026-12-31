@@ -13,11 +13,14 @@ struct ISCSIKitApp: App {
     @StateObject private var store = TargetStore()
     @StateObject private var daemon = DaemonController()
     @StateObject private var updates = Updates()
+    @StateObject private var installer = UpdateInstaller()
 
     var body: some Scene {
         Window(Text(verbatim: "iSCSIKit"), id: "main") {
             ContentView(store: store, daemon: daemon, updates: updates)
                 .environmentObject(extensionManager)
+                .environmentObject(installer)
+                .task { await installer.finish(daemon: daemon, driver: extensionManager) }
                 .task {
                     while !Task.isCancelled {
                         await updates.checkIfDue()
@@ -36,6 +39,7 @@ struct ISCSIKitApp: App {
         Settings {
             SettingsView(daemon: daemon, updates: updates)
                 .environmentObject(extensionManager)
+                .environmentObject(installer)
         }
     }
 }
