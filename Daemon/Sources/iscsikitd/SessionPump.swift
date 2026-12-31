@@ -40,7 +40,7 @@ final class SessionPump: @unchecked Sendable {
         struct Outage {
             var start: UInt64
             var end: UInt64?
-            let hadVolumes: Bool
+            var hadVolumes: Bool?  // nil: macOS has not said
         }
 
         init(targetID: UInt64, urls: [Initiator.TargetURL], allowWrites: Bool) {
@@ -75,6 +75,8 @@ final class SessionPump: @unchecked Sendable {
         var problem: String?
         /// Kept connected: tried again after a failure.
         var active = false
+        /// Disconnected only to connect again.
+        var reviving = false
         var failures = 0
         var nextTry: UInt64 = 0
         var slot: UInt64?
@@ -546,7 +548,13 @@ final class SessionPump: @unchecked Sendable {
 
     private func disconnect(_ key: String) {
         let idle = lock.withLock { () -> Bool in
-            guard let state = links[key]?.state, [.failed, .disconnected].contains(state) else { return false }
+            guard let link = links[key] else { return false }
+            if link.reviving {
+                links[key]!.active = false
+                connections.targets[key]?.wanted = false
+                return true
+            }
+            guard [.failed, .disconnected].contains(link.state) else { return false }
             links[key]!.active = false
             links[key]!.state = .disconnected
             links[key]!.problem = nil
@@ -615,23 +623,33 @@ final class SessionPump: @unchecked Sendable {
             let (online, outage) = lock.withLock { (session.online, session.outage) }
             guard var next = outage else {
                 guard !online else { continue }
-                let had = hasVolumes(slot) == true
+                let had = hasVolumes(slot)
                 lock.withLock { session.outage = .init(start: now, hadVolumes: had) }
                 continue
             }
+            if next.hadVolumes == nil { next.hadVolumes = hasVolumes(slot) }
             if !online { next.end = nil } else if next.end == nil { next.end = now }
-            guard let end = next.end, now - end >= limits.settle else {
+            guard let end = next.end, now >= end + limits.settle else {
                 lock.withLock { session.outage = next }
                 continue
             }
-            lock.withLock { session.outage = nil }
-            guard next.hadVolumes, end - next.start >= limits.longOutage, hasVolumes(slot) == false else { continue }
+            let isLost = next.hadVolumes == true && end - next.start >= limits.longOutage
+            // Without an answer it is asked again.
+            guard let has = isLost ? hasVolumes(slot) : true else { continue }
+            // If it cannot be disconnected, later.
+            next.end = now + 3 * limits.settle
+            lock.withLock { session.outage = has ? nil : next }
+            if has { continue }
             say("\(key): macOS gave up on the disk during the outage; connecting it again")
             begin(key, from: [.connected], to: .disconnecting) { [self] link in
+                lock.withLock { links[key]?.reviving = true }
                 let problem = close(link)
                 lock.withLock {
+                    links[key]?.reviving = false
                     links[key]?.problem = problem
-                    links[key]?.state = problem == nil ? .failed : .connected
+                    // The user may have asked meanwhile to disconnect it.
+                    let isWanted = links[key]?.active == true
+                    links[key]?.state = problem != nil ? .connected : isWanted ? .failed : .disconnected
                     links[key]?.nextTry = 0
                 }
                 if let problem { logError("\(key): not connected again: \(problem)") }

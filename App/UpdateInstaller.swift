@@ -58,7 +58,7 @@ final class UpdateInstaller: ObservableObject {
                 try Self.exchange(new, app)
             } catch {
                 defaults.removeObject(forKey: Self.pausedKey)
-                daemon.resume(paused)
+                await daemon.resume(paused)
                 throw error
             }
             try? FileManager.default.removeItem(at: folder)  // the old one; nothing after this returns
@@ -154,7 +154,10 @@ final class UpdateInstaller: ObservableObject {
         shell.executableURL = URL(fileURLWithPath: "/bin/sh")
         shell.arguments = ["-c", "while /bin/kill -0 $0 2>/dev/null; do /bin/sleep 0.2; done; exec /usr/bin/open \"$1\"",
                            "\(getpid())", app.path]
-        do { try shell.run() } catch { return }  // it says the new version next time it is opened
+        try? shell.run()
+        // An open sheet would refuse to end, and nothing here is left to save.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3) { exit(0) }
+        for window in NSApp.windows { if let sheet = window.attachedSheet { window.endSheet(sheet) } }
         NSApp.terminate(nil)
     }
 
@@ -170,14 +173,25 @@ final class UpdateInstaller: ObservableObject {
             if Task.isCancelled { return }
             if case .unknown = driver.status, driver.hasAnswered { break }
         }
-        if let installed = driver.installedBuild, let own = ExtensionManager.includedBuild, installed != own {
-            daemon.changeDriver { driver.activate() }
+        // The old driver works too: if macOS does not replace it, or does it at the
+        // next restart, the disks are not left waiting for it. But never while it
+        // is being replaced.
+        if let own = ExtensionManager.includedBuild, let installed = driver.installedBuild, installed != own {
+            for _ in 0..<15 {
+                if daemon.changeDriver({ driver.activate() }) { break }
+                try? await Task.sleep(for: .seconds(2))
+                if Task.isCancelled { return }
+            }
+            while driver.isActivating {
+                try? await Task.sleep(for: .milliseconds(500))
+                if Task.isCancelled { return }
+            }
+        } else {
+            while driver.status != .activated {
+                try? await Task.sleep(for: .seconds(1))
+                if Task.isCancelled { return }
+            }
         }
-        while driver.status != .activated {
-            try? await Task.sleep(for: .seconds(1))
-            if Task.isCancelled { return }
-        }
-        defaults.removeObject(forKey: Self.pausedKey)
-        daemon.resume(paused)
+        if await daemon.resume(paused) { defaults.removeObject(forKey: Self.pausedKey) }
     }
 }

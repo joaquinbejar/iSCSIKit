@@ -1,3 +1,4 @@
+import CLibISCSI
 import Foundation
 import XCTest
 @testable import ISCSIKitCore
@@ -55,6 +56,7 @@ final class LiveSessionTests: XCTestCase, @unchecked Sendable {
                                       lun: 0, chap: nil, targetChap: nil)
         let initiator = try Initiator()
         try initiator.connect(to: url)
+        XCTAssertEqual(iscsi_get_portal_group(initiator.context), 2, "its tag, 1, plus one")
         let capacity = try initiator.readCapacity(lun: 0)
         let identity = try initiator.identity(of: url, capacity: capacity)
         XCTAssertNotEqual(identity, 0)

@@ -116,6 +116,7 @@ struct iscsi_context {
 	char portal[MAX_STRING_SIZE+1];
 	char alias[MAX_STRING_SIZE+1];
 	char bind_interfaces[MAX_STRING_SIZE+1];
+	int portal_group; /* iSCSIKit: its tag plus one; 0 if the target did not say */
 
         enum iscsi_chap_auth chap_auth;
 	char user[MAX_STRING_SIZE+1];

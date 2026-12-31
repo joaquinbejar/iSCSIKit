@@ -253,18 +253,24 @@ final class DaemonController: ObservableObject {
     /// Only one daemon can use the driver, so the present one stops first. If a
     /// disk is busy nothing changes.
     func setConnectsAtLogin(_ on: Bool) {
-        guard !isChangingMode, on != (agentStatus == .enabled) else { return }
+        guard !isChangingMode else { return }
+        Task { await changeMode(on) }
+    }
+
+    @discardableResult private func changeMode(_ on: Bool) async -> Bool {
+        guard on != (agentStatus == .enabled) else { return true }
+        guard !isChangingMode else { return false }
         isChangingMode = true
         problem = nil
-        Task {
-            defer { isChangingMode = false }
-            guard await letGo(agent: !on) else { return }
-            do {
-                if on { try agent.register() } else { try await agent.unregister() }
-                logger.info("login agent \(on ? "registered" : "removed")")
-            } catch {
-                problem = Problem(text: error.localizedDescription)
-            }
+        defer { isChangingMode = false }
+        guard await letGo(agent: !on) else { return false }
+        do {
+            if on { try agent.register() } else { try await agent.unregister() }
+            logger.info("login agent \(on ? "registered" : "removed")")
+            return true
+        } catch {
+            problem = Problem(text: error.localizedDescription)
+            return false
         }
     }
 
@@ -291,21 +297,28 @@ final class DaemonController: ObservableObject {
             if paused.atLogin { try await agent.unregister() }
             return paused
         } catch {
-            problem = Problem(text: error.localizedDescription)
             isChangingMode = false
+            reconnect(paused.connected)
+            problem = Problem(text: error.localizedDescription)
             return nil
         }
     }
 
-    func resume(_ paused: Paused) {
+    /// False, with `problem` set, if it does not connect at login as before.
+    @discardableResult func resume(_ paused: Paused) async -> Bool {
         isChangingMode = false
         // Its daemon connects what was connected.
-        if paused.atLogin { return setConnectsAtLogin(true) }
-        guard !paused.connected.isEmpty else { return }
+        if paused.atLogin { return await changeMode(true) }
+        reconnect(paused.connected)
+        return true
+    }
+
+    private func reconnect(_ keys: [String]) {
+        guard !keys.isEmpty else { return }
         if reply == nil { start() }
         Task {
             defer { starting = false }
-            for key in paused.connected {
+            for key in keys {
                 for _ in 0..<40 {
                     if await send(.init(.connect, target: key)) || process == nil { break }
                     try? await Task.sleep(for: .milliseconds(250))
@@ -340,13 +353,15 @@ final class DaemonController: ObservableObject {
         return process == nil && reply == nil
     }
 
-    func changeDriver(_ change: () -> Void) {
-        guard !usesDriver else { return }
+    /// Whether it could be asked for.
+    @discardableResult func changeDriver(_ change: () -> Void) -> Bool {
+        guard !usesDriver else { return false }
         guard AgentShutdown.activity() == .idle else {
             problem = Problem(text: String(localized: "A disk or a program is still using the driver."))
-            return
+            return false
         }
         problem = nil
         change()
+        return true
     }
 }

@@ -1330,6 +1330,11 @@ iscsi_process_login_reply(struct iscsi_context *iscsi, struct iscsi_pdu *pdu,
 			strncpy(iscsi->target_address,ptr+14,MAX_STRING_SIZE);
 		}
 
+		/* iSCSIKit: sessions can only be replaced from the same portal group. */
+		if (!strncmp(ptr, "TargetPortalGroupTag=", 21)) {
+			iscsi->portal_group = strtol(ptr + 21, NULL, 10) + 1;
+		}
+
 		if (!strncmp(ptr, "HeaderDigest=", 13)) {
 			if (!strcmp(ptr + 13, "CRC32C")) {
 				iscsi->want_header_digest

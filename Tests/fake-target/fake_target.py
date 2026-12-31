@@ -193,6 +193,8 @@ class Connection:
             elif key in ("DefaultTime2Wait", "DefaultTime2Retain", "MaxOutstandingR2T",
                          "MaxConnections", "ErrorRecoveryLevel"):
                 answer.append(f"{key}={value}")
+        if b"InitiatorName=" in data:
+            answer.append("TargetPortalGroupTag=1")
         full = h[1] & 0x83 == 0x83
         if full:
             say("login " + h[8:14].hex())

@@ -8,6 +8,7 @@ private final class FakePath: PathTransport, @unchecked Sendable {
     struct Failure: Error {}
     let path: Int, session: Int, ends: Bool
     var fails: () -> Bool = { false }
+    var portalGroup = 0
     var pingFails = false, closed = false, prepared = false
     var pending: [(seq: UInt64, done: (Result<Initiator.RawResult, Error>) -> Void)] = []
     var onFailure: ((String) -> Void)?
@@ -34,6 +35,7 @@ final class MultipathTests: XCTestCase {
     private var time: UInt64 = 0
     private var made: [FakePath] = []
     private var down: Set<Int> = []
+    private var groups: [Int: Int] = [:]
     private var working: Set<Int> = []
     private var failures: [String] = []
 
@@ -43,6 +45,7 @@ final class MultipathTests: XCTestCase {
             make: { [unowned self] path, session, ends in
                 let one = FakePath(path, session, ends), isDown = down.contains(path)
                 one.fails = { isDown }
+                one.portalGroup = groups[path] ?? 1
                 made.append(one)
                 return one
             })
@@ -62,10 +65,16 @@ final class MultipathTests: XCTestCase {
     private func start(_ paths: MultipathTransport.Paths) throws -> MultipathTransport {
         let all = transport(paths)
         try all.login()
-        try all.keepAlive()
-        settle()
+        try join(all)
         XCTAssertEqual(working, [0, 1])
         return all
+    }
+    /// A path logs in, and then another one answers a ping.
+    private func join(_ all: MultipathTransport) throws {
+        try all.keepAlive()
+        settle()
+        try all.keepAlive()
+        try all.keepAlive()
     }
 
     func testCommandsGoByEveryPathAndOnlyTheFirstEndsEarlierOnes() throws {
@@ -97,9 +106,62 @@ final class MultipathTests: XCTestCase {
         XCTAssertEqual(working, [1], "still down")
         down = []
         time += MultipathTransport.joinDelay
+        try join(all)
+        XCTAssertEqual(working, [0, 1])
+    }
+
+    /// The target restarted after the first path was used and before the second
+    /// logged in: what it had answered can be lost, and has to be repeated.
+    func testARestartedTargetIsNotTakenForTheSame() throws {
+        let all = transport(.init(count: 2))
+        try all.login()
+        try all.send(command(1)) { _ in }
+        open(0)!.pending.removeFirst().done(.success(good))
+        open(0)!.unansweredPings = 1  // it is dead, and nobody knows yet
+        for _ in 0..<5 { try all.keepAlive(); settle() }
+        XCTAssertEqual(working, [0], "the second one waits")
+        open(0)!.onFailure?("no answer")
+        XCTAssertEqual(failures, ["no answer"], "the session is lost, so the worker repeats the writes")
+        all.close()
+        XCTAssertTrue(made.allSatisfy(\.closed))
+    }
+
+    func testAnAnsweredCommandIsProofToo() throws {
+        let all = transport(.init(count: 2))
+        try all.login()
+        open(0)!.unansweredPings = 1
+        try all.send(command(1)) { _ in }
         try all.keepAlive()
         settle()
+        open(0)!.pending.removeFirst().done(.success(good))
+        XCTAssertEqual(working, [0], "it was sent before the login")
+        try all.send(command(2)) { _ in }
+        open(0)!.pending.removeFirst().done(.success(good))
         XCTAssertEqual(working, [0, 1])
+        all.close()
+    }
+
+    /// The first session is closed while the second is still logging in.
+    func testATargetWithOneSessionIsNotAskedEverySecond() throws {
+        let paths = MultipathTransport.Paths(count: 2)
+        var losses = 0
+        time = 1_000_000
+        var all = transport(paths)
+        try all.login()
+        for _ in 0..<600 {
+            try? all.keepAlive()
+            if !paths.isIdle {
+                made.last { $0.ends }!.onFailure?("closed by the target")
+                losses += 1
+                all.close()
+                settle()
+                all = transport(paths)
+                try all.login()
+            }
+            time += 1_000
+        }
+        XCTAssertLessThan(losses, 7)
+        all.close()
     }
 
     /// The target may still have the write of a path that is down.
@@ -138,9 +200,35 @@ final class MultipathTests: XCTestCase {
         made = []
         let all = transport(paths)
         try all.login()
-        XCTAssertEqual(made.map(\.path), [1, 1, 1])
-        XCTAssertEqual(Set(made.map(\.session)), [0, 1, 2], "those of a daemon that died")
+        XCTAssertEqual(made.map(\.path), [1, 1, 1, 1])
+        XCTAssertEqual(Set(made.map(\.session)), [0, 1, 2, 3], "those of a daemon that died")
         all.close()
+    }
+
+    /// There, a login does not end the sessions of the others.
+    func testAnotherPortalGroupIsNotUsed() throws {
+        groups = [1: 2]
+        let paths = MultipathTransport.Paths(count: 2), all = transport(paths)
+        try all.login()
+        try join(all)
+        XCTAssertEqual(working, [0])
+        all.close()
+        down = [0]
+        XCTAssertThrowsError(try transport(paths).login())
+        XCTAssertThrowsError(try transport(paths).login(), "nor alone")
+        XCTAssertEqual(made.filter { !$0.closed }.count, 0)
+    }
+
+    /// It answers pings and logins, but commands run out of time there.
+    func testAPathThatOnlySeemsToWorkIsAvoided() throws {
+        let paths = MultipathTransport.Paths(count: 2), all = try start(paths)
+        let first = paths.order[0]
+        try all.send(command(1)) { _ in }
+        let slow = made.last { !$0.pending.isEmpty }!.path
+        XCTAssertEqual(slow, first)
+        time = 60_000
+        all.close()
+        XCTAssertNotEqual(paths.order[0], first)
     }
 
     /// A target that takes one session only closes the first when another joins.
@@ -155,6 +243,8 @@ final class MultipathTests: XCTestCase {
             try? all.keepAlive()
             if !paths.isIdle {
                 settle()
+                try? all.keepAlive()
+                try? all.keepAlive()
                 joins += 1
                 let first = made.last { $0.ends }!
                 if !first.closed { first.onFailure?("closed by the target") }

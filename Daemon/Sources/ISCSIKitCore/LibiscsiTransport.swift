@@ -72,6 +72,8 @@ public final class LibiscsiTransport: PathTransport {
         initiator = fresh
     }
 
+    public var portalGroup: Int { initiator.map { Int(iscsi_get_portal_group($0.context)) } ?? 0 }
+
     public func activate() throws {
         guard let initiator else { throw ISCSIError.libiscsi("not connected") }
         try attach(initiator.fileDescriptor)

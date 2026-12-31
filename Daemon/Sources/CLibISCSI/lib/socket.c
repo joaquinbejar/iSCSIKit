@@ -1298,6 +1298,11 @@ int iscsi_set_tcp_keepalive(struct iscsi_context *iscsi, int idle, int count, in
 	return 0;
 }
 
+int iscsi_get_portal_group(struct iscsi_context *iscsi)
+{
+	return iscsi->portal_group;
+}
+
 void iscsi_set_bind_interfaces(struct iscsi_context *iscsi, char * interfaces)
 {
 #if __linux

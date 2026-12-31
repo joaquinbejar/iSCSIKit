@@ -292,6 +292,8 @@ others, and the path is tried again by itself. What was on its way is sent
 again, after the target has confirmed that nothing of it is left to run.
 
 - Every address has to be of the same target and LUN. The daemon checks it.
+- The addresses have to belong to the same portal group of the target. Only then
+  can one path end what another one left on its way.
 - The target has to accept several sessions at once from the same computer.
   Most do. If it does not, the extra paths appear as not working.
 - An interface that you choose is the only one used for that path. If it is not
@@ -319,7 +321,7 @@ project.yml                 XcodeGen spec (app + dext targets, signing)
 App/                        SwiftUI container app (dext activation UI)
 Dext/                       DriverKit extension (.iig interfaces + C++)
 Daemon/                     SwiftPM package
-  Sources/CLibISCSI/          libiscsi 1.20.3 with three changes (LGPL)
+  Sources/CLibISCSI/          libiscsi 1.20.3 with four changes (LGPL)
   Sources/CISCSIKitShared/    wire protocol shared with the dext
   Sources/ISCSIKitCore/       Swift iSCSI session wrapper
   Sources/iscsikitd/          CLI daemon + IOKit client + session pump
