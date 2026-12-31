@@ -57,8 +57,8 @@ final class MultipathTests: XCTestCase {
         DispatchQueue.global().asyncAfter(deadline: .now() + 0.1) { DispatchQueue.main.async { done.fulfill() } }
         wait(for: [done], timeout: 5)
     }
-    private func command(_ seq: UInt64) -> SCSICommand {
-        SCSICommand(seq: seq, taskID: seq, targetID: 0, clientEpoch: 1, cdb: Data([0x8A]), direction: .write,
+    private func command(_ seq: UInt64, _ code: UInt8 = 0x8A) -> SCSICommand {
+        SCSICommand(seq: seq, taskID: seq, targetID: 0, clientEpoch: 1, cdb: Data([code]), direction: .write,
                     transferLength: 0, payload: Data(), deadline: 60_000)
     }
     private func open(_ index: Int) -> FakePath? { made.last { $0.path == index && $0.prepared && !$0.closed } }
@@ -228,6 +228,33 @@ final class MultipathTests: XCTestCase {
         open(1)!.unansweredPings = 1
         try all.keepAlive()
         XCTAssertEqual(working, [1])
+        all.close()
+    }
+
+    /// Some targets answer nothing else in a connection until its flush ends.
+    func testASlowFlushIsNotASilentPath() throws {
+        let all = try start(.init(count: 2))
+        try all.send(command(1, 0x35)) { _ in }
+        let busy = made.last { !$0.pending.isEmpty }!
+        busy.unansweredPings = 9
+        try all.keepAlive()
+        XCTAssertEqual(working, [0, 1])
+        busy.pending.removeFirst().done(.success(good))
+        try all.keepAlive()
+        XCTAssertEqual(working, [1 - busy.path], "without the flush there is no excuse")
+        all.close()
+    }
+
+    /// The NAS was configured again while the daemon ran.
+    func testThePortalGroupCanChange() throws {
+        let paths = MultipathTransport.Paths(count: 2)
+        try start(paths).close()
+        groups = [0: 5, 1: 5]
+        let all = transport(paths)
+        try all.login()
+        time += MultipathTransport.joinDelay
+        try join(all)
+        XCTAssertEqual(working, [0, 1])
         all.close()
     }
 

@@ -57,13 +57,21 @@ public final class MultipathTransport: SCSITransport {
             dirty = Set(0..<MultipathTransport.maxPaths)
         }
         /// That of the first login.
-        fileprivate var portalGroup: Int?
-        fileprivate func check(_ transport: PathTransport) throws {
+        private var portalGroup: Int?
+        /// The paths that were in it.
+        private var members: Set<Int> = []
+        fileprivate func check(_ transport: PathTransport, by path: Int, isOnly: Bool = false) throws {
             let group = transport.portalGroup
+            // It has changed at the target, and no other path is in use.
+            if isOnly, group != portalGroup, members.contains(path) {
+                portalGroup = nil
+                members = []
+            }
             guard portalGroup == nil || portalGroup == group else {
                 throw ISCSIError.libiscsi("this address is in another portal group of the target")
             }
             portalGroup = group
+            members.insert(path)
         }
 
         fileprivate func freeSession(besides active: [Int]) -> Int? {
@@ -83,6 +91,7 @@ public final class MultipathTransport: SCSITransport {
         var inFlight: Int { deadlines.count }
         /// Of each command on the wire.
         var deadlines: [UInt64: UInt64] = [:]
+        var flushes: Set<UInt64> = []
         /// The value of `epoch` when a ping without an answer was sent.
         var asked: Int?
         init(_ index: Int, _ session: Int, _ transport: PathTransport) {
@@ -132,12 +141,12 @@ public final class MultipathTransport: SCSITransport {
                 let transport = make(index, old, false)
                 defer { transport.close() }
                 try transport.prepare()
-                try paths.check(transport)
+                try paths.check(transport, by: index, isOnly: true)
             }
             let transport = make(index, session, true)
             do {
                 try transport.prepare()
-                try paths.check(transport)
+                try paths.check(transport, by: index, isOnly: true)
                 try add(index, session, transport)
             } catch {
                 transport.close()
@@ -154,10 +163,12 @@ public final class MultipathTransport: SCSITransport {
                      completion: @escaping (Result<Initiator.RawResult, Error>) -> Void) throws {
         guard let path = active.min(by: { $0.inFlight < $1.inFlight }) else { throw ISCSIError.libiscsi("not connected") }
         path.deadlines[command.seq] = command.deadline
+        if command.isFlush { path.flushes.insert(command.seq) }
         let sent = epoch
         do {
             try path.transport.send(command) { [weak self] result in
                 path.deadlines[command.seq] = nil
+                path.flushes.remove(command.seq)
                 switch result {
                 case .failure: self?.failed(path)
                 case .success: self?.proven(sent)
@@ -166,6 +177,7 @@ public final class MultipathTransport: SCSITransport {
             }
         } catch {
             path.deadlines[command.seq] = nil
+            path.flushes.remove(command.seq)
             failed(path)
             throw error
         }
@@ -179,8 +191,9 @@ public final class MultipathTransport: SCSITransport {
                 proven(before)
             }
             do {
-                // Another one answers, so it is not the target that is busy.
-                if path.transport.unansweredPings >= Self.silent,
+                // Another one answers, so it is not the target that is busy. But a
+                // flush can take long, and some answer nothing else there meanwhile.
+                if path.flushes.isEmpty, path.transport.unansweredPings >= Self.silent,
                    active.contains(where: { $0 !== path && $0.transport.unansweredPings <= 1 }) {
                     throw ISCSIError.libiscsi("path \(path.index + 1) stopped answering")
                 }
@@ -301,7 +314,7 @@ public final class MultipathTransport: SCSITransport {
             return transport.close()
         }
         if case .failure(let error) = result { return refused(index, transport, error) }
-        do { try paths.check(transport) } catch { return refused(index, transport, error) }
+        do { try paths.check(transport, by: index) } catch { return refused(index, transport, error) }
         epoch += 1
         candidates.append((epoch, index, transport))
     }

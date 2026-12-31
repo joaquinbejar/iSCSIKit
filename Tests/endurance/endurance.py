@@ -13,9 +13,10 @@ PLAN.json, which may have passwords and is never printed:
      "power": ["command", "that", "resets", "a", "virtual", "machine"]}
 
 With `relay`, the outages go through a local relay (host, port, local port) and
-`url` has to point to it. With `power`, one outage in four is that command
-instead: the machine loses what it had not written, and has to start by itself. The last line is `SOAK OK` or `SOAK FAILED`, with the
-code hash of the daemon. After a failure everything is left as it was.
+`url` has to point to it. For a disk with several paths, `paths` is as in
+targets.json and `relays` is a list of them; an outage takes one or all. With `power`, one outage in four is that command
+instead: the machine loses what it had not written, and has to start by itself. The last line
+is `SOAK OK` or `SOAK FAILED`, with the code hash of the daemon. After a failure everything is left as it was.
 """
 import argparse
 import errno
@@ -95,6 +96,10 @@ def root(target):
 def ready():
     return (all(t["state"] == "connected" for t in status())
             and all(root(t).is_mount() for t in targets))
+
+
+def whole():
+    return ready() and all(all(t.get("paths") or [True]) for t in status())
 
 
 def check_disks():
@@ -221,14 +226,18 @@ def main():
     need(daemon() is None and not any(root(t).exists() for t in targets), "something is still connected")
     relays, cuts = [], []
     for number, target in enumerate(targets):
-        if "relay" in target:
-            cut = work / f"cut{number}"
-            cuts.append((target["volume"], cut))
+        ways = target.get("relays") or ([target["relay"]] if "relay" in target else [])
+        files = [work / f"cut{number}-{way}" for way in range(len(ways))]
+        for way, cut in zip(ways, files):
             relays.append(subprocess.Popen([sys.executable, str(Path(__file__).with_name("relay.py")),
-                                            *map(str, target["relay"]), str(cut)], start_new_session=True))
+                                            *map(str, way), str(cut)], start_new_session=True))
+        cuts += [(f"{target['volume']} path {n + 1}" if len(files) > 1 else target["volume"], [cut])
+                 for n, cut in enumerate(files)]
+        if len(files) > 1:
+            cuts.append((target["volume"] + " every path", files))
     time.sleep(1)
     config.touch(mode=0o600)
-    config.write_text(json.dumps({"allowWrites": True, "targets": [{"url": t["url"]} for t in targets]}))
+    config.write_text(json.dumps({"allowWrites": True, "targets": [{k: t[k] for k in ("url", "paths") if k in t} for t in targets]}))
     serve()
     for target in targets:
         shutil.rmtree(root(target) / "soak", ignore_errors=True)
@@ -253,13 +262,16 @@ def main():
                 time.sleep(15)
                 stats["powercuts"] += 1
             else:
-                (name, cut), seconds = random.choice(cuts), random.choice([1, 3, 8, 15, 20, 40, 90])
+                (name, files), seconds = random.choice(cuts), random.choice([1, 3, 8, 15, 20, 40, 90])
                 what = f"cut {name} {seconds} s"
-                cut.touch()
+                for cut in files:
+                    cut.touch()
                 time.sleep(seconds)
-                cut.unlink()
+                for cut in files:
+                    cut.unlink()
                 stats["cuts"] += 1
             wait(ready, "every disk", 240)
+            wait(whole, "every path", 600)
             time.sleep(5)
             say(what + "; errors", stats["errors"] - before)
             next_cut = time.time() + random.uniform(.5, 1.5) * args.cut

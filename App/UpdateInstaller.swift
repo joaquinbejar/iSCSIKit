@@ -57,8 +57,7 @@ final class UpdateInstaller: ObservableObject {
                 defaults.set(try JSONEncoder().encode(paused), forKey: Self.pausedKey)
                 try Self.exchange(new, app)
             } catch {
-                defaults.removeObject(forKey: Self.pausedKey)
-                await daemon.resume(paused)
+                if await daemon.resume(paused) { defaults.removeObject(forKey: Self.pausedKey) }
                 throw error
             }
             try? FileManager.default.removeItem(at: folder)  // the old one; nothing after this returns

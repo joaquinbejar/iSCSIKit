@@ -70,11 +70,12 @@ machines, TrueNAS 25.10, Linux LIO and tgt, and FreeBSD `ctld`:
 | What | Result |
 |---|---|
 | 15 hours of writes to five disks, with 20 outages and 7 hard resets of targets | No error in writing or in the files read back ([1.0.0](docs/VALIDATION-1.0.0.md)) |
+| Cuts of one or both of two network paths, during writes | The disk goes on by the other; no file failed ([1.2.0](docs/VALIDATION-1.2.0.md)) |
 | Power cuts of the target, TrueNAS and LIO, during writes | Nothing that was called safe is lost ([0.9.0](docs/VALIDATION-0.9.0.md)) |
 | Outages of 1 to 17 s, and restarts of the target, during writes | No file failed ([0.8.0](docs/VALIDATION-0.8.0.md)) |
 | Outages of up to 150 s, and 49 minutes of sleep | It recovers; a file being written can fail ([0.2.2](docs/VALIDATION-0.2.2.md)) |
 
-Not tested: Synology and QNAP, a physical NAS losing power, more than 15 hours
+Not tested: Synology and QNAP, a physical NAS losing power, paths over two separate networks, more than 15 hours
 of continuous use, and writing on any macOS other than 27.3.1. iSCSI is not a backup: keep a copy of
 what matters elsewhere.
 
@@ -122,10 +123,17 @@ login** (up to 0.4.0, remove the login agent), and then replace the app.
 
 ## Performance
 
-The [historical benchmarks](docs/BENCHMARKS.md) cover gigabit Ethernet
-and a driver limited to 16 KiB per command. Build 44 issued 1 MiB reads
-and writes in the in-memory test. Network throughput needs a separate
-measurement on the same hardware and workload.
+With 1.2.0, a Mac Studio M4 and an ASUSTOR AS6508T over 10 gigabit Ethernet,
+through an APFS volume:
+
+| Workload | Result |
+|---|---:|
+| Read, eight readers | 1120 MiB/s, what the network allows |
+| Read, one reader | 312 MiB/s |
+| Write, made safe at the end of each GiB | 308 MiB/s |
+| Random 4 KiB reads, 32 at a time | 13267 IOPS |
+
+How it was measured, and older figures: [docs/BENCHMARKS.md](docs/BENCHMARKS.md).
 
 ## Requirements
 
