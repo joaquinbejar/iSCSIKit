@@ -113,7 +113,7 @@ public final class SessionWorker: @unchecked Sendable {
     private let makeTransport: () throws -> SCSITransport
     private let runLater: (@escaping @Sendable () -> Void) -> Void
     private let now: () -> UInt64
-    private let report: Report
+    private let deliver: Report
     private let log: (String) -> Void
     private let onChange: (_ connected: Bool) -> Void
 
@@ -162,7 +162,7 @@ public final class SessionWorker: @unchecked Sendable {
         self.now = now
         self.log = log
         self.onChange = onChange
-        self.report = report
+        self.deliver = report
     }
 
     public var inFlight: Int { onWire.count }
@@ -254,6 +254,22 @@ public final class SessionWorker: @unchecked Sendable {
     }
 
     // MARK: -
+
+    /// macOS sends reads and writes again by itself, but a flush without an
+    /// answer reaches the application as an error at once. The one answer it
+    /// repeats a flush for, three times, is TASK SET FULL. A flush can always
+    /// run again, and until one succeeds nobody is told that the data is safe.
+    private func report(_ command: SCSICommand, _ outcome: CommandOutcome) {
+        guard command.isFlush, !stopped else { return deliver(command, outcome) }
+        switch outcome {
+        case .answered(let raw):
+            let aborted = raw.status == 2 && raw.sense.count > 2 && raw.sense[raw.sense.startIndex + 2] & 0x0F == 0x0B
+            guard raw.isPassing || aborted else { return deliver(command, outcome) }
+        case .transportFailure, .timedOut: break
+        }
+        log("a flush did not finish; macOS is asked to repeat it")
+        deliver(command, .answered(.init(status: 0x28, dataIn: Data(), sense: Data(), residual: 0)))
+    }
 
     private func connect() throws {
         let fresh = try makeTransport()

@@ -69,12 +69,13 @@ machines, TrueNAS 25.10, Linux LIO and tgt, and FreeBSD `ctld`:
 
 | What | Result |
 |---|---|
+| 15 hours of writes to five disks, with 20 outages and 7 hard resets of targets | No error in writing or in the files read back ([1.0.0](docs/VALIDATION-1.0.0.md)) |
 | Power cuts of the target, TrueNAS and LIO, during writes | Nothing that was called safe is lost ([0.9.0](docs/VALIDATION-0.9.0.md)) |
 | Outages of 1 to 17 s, and restarts of the target, during writes | No file failed ([0.8.0](docs/VALIDATION-0.8.0.md)) |
 | Outages of up to 150 s, and 49 minutes of sleep | It recovers; a file being written can fail ([0.2.2](docs/VALIDATION-0.2.2.md)) |
 
-Not tested: Synology and QNAP, a physical NAS losing power, several days of use,
-and writing on any macOS other than 27.3.1. iSCSI is not a backup: keep a copy of
+Not tested: Synology and QNAP, a physical NAS losing power, more than 15 hours
+of continuous use, and writing on any macOS other than 27.3.1. iSCSI is not a backup: keep a copy of
 what matters elsewhere.
 
 - [x] Discovery, login, CHAP and mutual CHAP, multi-session, reconnection,
@@ -90,7 +91,7 @@ what matters elsewhere.
       checks, DATA PROTECT sense for anything else
 - [x] Transfers up to 1 MiB with software I/O. The older DMA path retains
       its single segment of 16 KiB.
-- [ ] Endurance test of 72 hours, for 1.0
+- [ ] Endurance test of 72 hours: stopped after 15, without errors
 - [ ] Multipath
 - [ ] More NAS models, tested as products
 
@@ -114,7 +115,7 @@ System Settings. Choose **Add Target**, enter the address of your NAS, pick a
 target and choose Connect. Targets are read only by default (see Status). `docs/SIGNING.md` explains how to verify
 the signatures and entitlements of any build.
 
-Version 0.9.0 ships driver build 48, the same as 0.3.0. Its code is that of
+Version 1.0.0 ships driver build 48, the same as 0.3.0. Its code is that of
 build 44. Before upgrading, choose **Disconnect All** and turn off
 **Connect at login** (up to 0.4.0, remove the login agent).
 
@@ -223,6 +224,10 @@ If the target refuses a write that has to be repeated, the next
 memory of the daemon: it does not cover the target losing power when the Mac
 loses it too, or while the daemon is not running. Waking from sleep also starts a new session.
 
+macOS does not repeat a `SYNCHRONIZE CACHE` that runs out of time: the application
+gets an error. When the target takes too long, the daemon answers TASK SET FULL,
+which macOS does repeat, about three times.
+
 ### Managing targets from the app
 
 The app persists a target list and supervises the daemon for you:
@@ -234,8 +239,8 @@ The app persists a target list and supervises the daemon for you:
    uses that LUN.
 2. **Connect** and **Disconnect** act on one target; the others go on. The
    app starts the daemon when it is needed and shows the state of each
-   target. Disconnecting unmounts its volumes first; if one is busy, the
-   target stays connected and the app says why. A target that cannot be
+   target. Disconnecting unmounts its volumes first; if one is still busy
+   after a few attempts, the target stays connected and the app says why. A target that cannot be
    reached is tried again by itself.
 3. **Connect at login** registers the bundled daemon as a launchd agent
    (`SMAppService`): sessions survive quitting the app and reconnect at

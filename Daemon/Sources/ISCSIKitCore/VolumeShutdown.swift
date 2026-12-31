@@ -32,6 +32,7 @@ public enum VolumeShutdown {
         unreachable: (Set<UInt64>) -> String? = { _ in nil },
         unmount: (String, TimeInterval) -> String?,
         restore: (Media, TimeInterval) -> String?,
+        pause: (TimeInterval) -> Void = { Thread.sleep(forTimeInterval: $0) },
         now: () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
     ) -> String? {
         let deadline = now() + 90
@@ -65,7 +66,17 @@ public enum VolumeShutdown {
                     break
                 }
                 attempted += volumes
-                if let reason = unmount(disk, remaining) {
+                var problem = unmount(disk, remaining)
+                // Spotlight or a slow target keep a volume busy for a moment.
+                for _ in 0..<3 where problem != nil && deadline - now() > 10 {
+                    pause(2)
+                    let present = try snapshot().filter { $0.disk == disk }
+                    let left = present.filter { $0.mountPoint != nil || $0.openLeaf }
+                    guard left.allSatisfy(volumes.contains),
+                          volumes.allSatisfy({ old in present.contains { $0.id == old.id } }) else { break }
+                    problem = left.isEmpty ? nil : unmount(disk, min(60, deadline - now()))
+                }
+                if let reason = problem {
                     failures.append("\(disk) could not be unmounted: \(reason)")
                     break
                 }

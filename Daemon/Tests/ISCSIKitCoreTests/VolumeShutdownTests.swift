@@ -61,10 +61,45 @@ final class VolumeShutdownTests: XCTestCase {
         let error = VolumeShutdown.prepare(snapshot: { state }, unmount: { disk, _ in
             state = state.map { $0.disk == disk && $0 != self.c ? self.unmounted($0) : $0 }
             return disk == "disk3" ? "busy" : nil
-        }, restore: { volume, _ in restored.append(volume); return nil })
+        }, restore: { volume, _ in restored.append(volume); return nil }, pause: { _ in })
         XCTAssertTrue(error?.contains("busy") == true)
         XCTAssertEqual(restored, [b, a])
         XCTAssertTrue(restored.last?.readOnly == true)
+    }
+
+    func testAVolumeBusyForAMomentIsTriedAgain() {
+        var state = [b, c]
+        var calls = 0, pauses = 0
+        let error = VolumeShutdown.prepare(snapshot: { state }, unmount: { _, _ in
+            calls += 1
+            state = calls == 1 ? [self.unmounted(self.b), self.c] : state.map(self.unmounted)
+            return calls < 2 ? "busy" : nil
+        }, restore: { _, _ in XCTFail(); return nil }, pause: { _ in pauses += 1 })
+        XCTAssertNil(error)
+        XCTAssertEqual([calls, pauses], [2, 1])
+    }
+
+    func testAFileThatStaysOpenIsReportedWithinTheTimeLimit() {
+        for (each, expected) in [(1.0, 4), (45.0, 2)] {
+            var calls = 0, clock: TimeInterval = 0
+            let error = VolumeShutdown.prepare(snapshot: { [self.b] }, unmount: { _, budget in
+                calls += 1
+                clock += min(each, budget)
+                return "busy"
+            }, restore: { _, _ in XCTFail(); return nil }, pause: { clock += $0 }, now: { clock })
+            XCTAssertTrue(error?.contains("could not be unmounted: busy") == true)
+            XCTAssertEqual(calls, expected)
+            XCTAssertLessThanOrEqual(clock, 90)
+        }
+    }
+
+    /// Something was mounted while we waited: that one was not asked about.
+    func testNoSecondUnmountOverANewVolume() {
+        var state = [b], calls = 0
+        let error = VolumeShutdown.prepare(snapshot: { state }, unmount: { _, _ in calls += 1; return "busy" },
+            restore: { _, _ in XCTFail(); return nil }, pause: { _ in state = [self.b, self.c] })
+        XCTAssertTrue(error?.contains("busy") == true)
+        XCTAssertEqual(calls, 1)
     }
 
     func testNoRemountOfReusedDeviceName() {
