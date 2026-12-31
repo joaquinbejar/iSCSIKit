@@ -67,7 +67,11 @@ struct DiskDetails: View {
                 Divider()
                 Message(.attention, String(localized: "Different disk or size than before"))
             }
-            if canEdit { Text("It is read only until you accept the disk that is there now.") }
+            if canEdit {
+                Text("It is read only until you accept the disk that is there now.")
+            } else {
+                Text("Read only. Disconnect it to accept the new disk.")
+            }
             Button("Accept This Disk…") { ask(.accept(target)) }.disabled(!canEdit)
         }
     }
@@ -118,7 +122,7 @@ struct DiskDetails: View {
                 Message(.attention, String(localized: "Writing is allowed, but this disk is connected as read only."))
                 if isReplaced {
                     Text("It is not the same disk or size as before. Disconnect it, accept the new disk and connect it again.")
-                } else if !ProcessInfo.processInfo.isOperatingSystemAtLeast(Self.firstWritableSystem) {
+                } else if !Self.canSystemWrite {
                     Text("This Mac has an earlier version than macOS 27.3, which writing needs.")
                 }
             }
@@ -135,5 +139,6 @@ struct DiskDetails: View {
     }
 
     /// As in the daemon's ReadOnlyPolicy.
-    private static let firstWritableSystem = OperatingSystemVersion(majorVersion: 27, minorVersion: 3, patchVersion: 0)
+    static let canSystemWrite = ProcessInfo.processInfo.isOperatingSystemAtLeast(
+        OperatingSystemVersion(majorVersion: 27, minorVersion: 3, patchVersion: 0))
 }

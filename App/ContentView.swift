@@ -15,6 +15,7 @@ struct ContentView: View {
     @State private var selection: UUID?
     @State private var showsDetails: Bool
     @State private var adding = false
+    @State private var escape: Any?
     @State private var confirmation: Confirmation?
     @State private var isWide = true
 
@@ -33,12 +34,26 @@ struct ContentView: View {
                 action(asked)
                 Button("Cancel", role: .cancel) {}.keyboardShortcut(.defaultAction)
             } message: { explanation($0) }
+            .onChange(of: confirmation != nil) { _, isAsking in
+                if let escape { NSEvent.removeMonitor(escape) }
+                escape = isAsking ? Self.cancelWithEscape() : nil
+            }
             .sheet(isPresented: $adding) { AddTargetView(store: store, daemon: daemon) }
             .onChange(of: daemon.reply?.targets.map(\.state)) { store.reloadKnownDisks() }
             .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
                 store.reloadKnownDisks()
                 if !isDriverActive { extensionManager.refreshStatus() }
             }
+    }
+
+    /// Cancel is the default button, and a button has only one key: Return.
+    private static func cancelWithEscape() -> Any? {
+        NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+            guard event.keyCode == 53, let dialog = event.window, dialog.isSheet,
+                  let cancel = dialog.defaultButtonCell else { return event }
+            cancel.performClick(nil)
+            return nil
+        }
     }
 
     private var window: some View {
@@ -51,8 +66,8 @@ struct ContentView: View {
                     .listStyle(.inset)
                     .onGeometryChange(for: Bool.self) { $0.size.width >= 700 } action: { isWide = $0 }
             }
-            // Without disks, only to turn it off.
-            if !store.targets.isEmpty || daemon.agentStatus == .enabled {
+            // Without disks, only to turn off what is still on.
+            if !store.targets.isEmpty || daemon.agentStatus == .enabled || hasUnlistedConnections {
                 Divider()
                 footer
             }
@@ -111,9 +126,9 @@ struct ContentView: View {
 
     private var question: Text {
         switch confirmation {
-        case .allowWriting(let target): Text("Allow writing to \(target.name)?")
-        case .accept(let target): Text("Accept the disk now at \(target.name)?")
-        case .remove(let target): Text("Remove \(target.name) from the list?")
+        case .allowWriting(let target): Text("Allow writing to \(title(target))?")
+        case .accept(let target): Text("Accept the disk now at \(title(target))?")
+        case .remove(let target): Text("Remove \(title(target)) from the list?")
         case .restart: Text("Restart the connections?")
         case nil: Text(verbatim: "")
         }
@@ -127,7 +142,10 @@ struct ContentView: View {
         case .accept(let target):
             Button("Accept This Disk") { store.confirmReplacement(target) }
         case .remove(let target):
-            Button("Remove", role: .destructive) { store.remove(target) }
+            Button("Remove", role: .destructive) {
+                // It may have connected by itself since the question.
+                if daemon.canEdit(target) { store.remove(target) }
+            }
         case .restart:
             Button("Restart Connections") { daemon.setConnectsAtLogin(true) }
         }
@@ -274,6 +292,12 @@ struct ContentView: View {
 
     // MARK: - Disks
 
+    /// Two LUNs of a target start with the same name: the address tells them apart.
+    private func title(_ target: ISCSITarget) -> String {
+        guard store.targets.contains(where: { $0.id != target.id && $0.name == target.name }) else { return target.name }
+        return "\(target.name) (\(target.displayAddress.replacingOccurrences(of: "iscsi://", with: "")))"
+    }
+
     private func summary(of target: ISCSITarget) -> DiskSummary {
         DiskSummary(daemon.status(of: target), isReplaced: store.isReplaced(target))
     }
@@ -281,8 +305,9 @@ struct ContentView: View {
     private func row(_ target: ISCSITarget) -> some View {
         let status = daemon.status(of: target)
         let isInUse = [.connected, .reconnecting, .disconnecting].contains(status?.state)
-        return DiskRow(name: target.name, summary: summary(of: target),
-                       isWritable: isInUse ? status?.writable ?? false : store.allowsWrites(target),
+        return DiskRow(name: title(target), summary: summary(of: target),
+                       isWritable: isInUse ? status?.writable ?? false
+                           : store.allowsWrites(target) && !store.isReplaced(target) && DiskDetails.canSystemWrite,
                        samples: status?.state == .connected && status?.activity != nil
                            ? daemon.history[status?.key ?? ""] ?? [] : nil,
                        showsChart: isWide) {
@@ -310,7 +335,7 @@ struct ContentView: View {
         .buttonStyle(.bordered)
         .menuIndicator(.hidden)
         .fixedSize()
-        .accessibilityLabel("More options for \(target.name)")
+        .accessibilityLabel("More options for \(title(target))")
     }
 
     @ViewBuilder
@@ -319,18 +344,25 @@ struct ContentView: View {
         case .disconnected:
             Button("Connect") { daemon.connect(target) }
                 .disabled(daemon.isChangingMode || !isDriverActive)
-                .accessibilityLabel("Connect \(target.name)")
+                .accessibilityLabel("Connect \(title(target))")
         case .failed:
             Button("Stop Trying") { daemon.disconnect(target) }
         case let state:
             Button("Disconnect") { daemon.disconnect(target) }
                 .disabled(state == .connecting || state == .disconnecting)
                 .help("It stays disconnected until you connect it again, also after a restart.")
-                .accessibilityLabel("Disconnect \(target.name)")
+                .accessibilityLabel("Disconnect \(title(target))")
         }
     }
 
     // MARK: - Everything
+
+    /// No row can end these: a daemon that does not answer, or a disk taken off the list.
+    private var hasUnlistedConnections: Bool {
+        guard let reply = daemon.reply else { return daemon.isRunning }
+        let listed = Set(store.targets.compactMap { KnownDisks.key(url: $0.url) })
+        return reply.targets.contains { $0.state != .disconnected && !listed.contains($0.key) }
+    }
 
     private var footer: some View {
         HStack {
@@ -360,6 +392,8 @@ struct ContentView: View {
             if store.targets.count > 1 {
                 Button("Connect All") { daemon.connect(nil) }
                     .disabled(daemon.isChangingMode || !isDriverActive || store.targets.allSatisfy { !daemon.canEdit($0) })
+            }
+            if store.targets.count > 1 || hasUnlistedConnections {
                 Button("Disconnect All") { daemon.disconnectAll() }
                     .disabled(!daemon.isRunning || daemon.isChangingMode)
             }

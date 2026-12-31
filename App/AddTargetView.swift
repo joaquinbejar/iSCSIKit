@@ -35,11 +35,7 @@ struct AddTargetView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            if (found?.count ?? 0) > 6 {
-                ScrollView { content }.frame(height: 560)
-            } else {
-                content
-            }
+            content
             Divider()
             HStack {
                 Spacer()
@@ -167,13 +163,17 @@ struct AddTargetView: View {
         @ViewBuilder label: @escaping (Item) -> some View) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             Text(title).font(.headline)
-            Picker(title, selection: selection) {
+            let options = Picker(title, selection: selection) {
                 ForEach(items, id: \.self) { label($0) }
             }
             .pickerStyle(.radioGroup)
             .labelsHidden()
             .padding(12)
             .frame(maxWidth: .infinity, alignment: .leading)
+            // What comes after a long list, and the buttons, stay in sight.
+            Group {
+                if items.count > 5 { ScrollView { options }.frame(height: 176) } else { options }
+            }
             .background(.quinary, in: RoundedRectangle(cornerRadius: 12))
         }
     }
@@ -227,7 +227,7 @@ struct AddTargetView: View {
 
     private func find() {
         guard !portal.isEmpty, typedURL == nil else { return }
-        (found, target, luns, lun) = (nil, nil, nil, nil)
+        (found, target, luns, lun, asksForLogin) = (nil, nil, nil, nil, false)
         ask(Probe.Request(portal: portal), .finding, .address) { reply in
             found = reply.targets.isEmpty ? nil : reply.targets
             if reply.refused {

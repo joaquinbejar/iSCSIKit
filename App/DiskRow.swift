@@ -15,6 +15,7 @@ struct DiskSummary {
         let problem = status?.problem.map(DaemonController.localized)
         isProblem = problem != nil || isReplaced
         let replaced = String(localized: "Different disk or size than before")
+        let both = isReplaced ? [problem, replaced].compactMap { $0 }.joined(separator: "\n") : problem
         switch status?.state ?? .disconnected {
         case .connecting:
             (mark, title, detail) = (.busy, String(localized: "Connecting…"), problem)
@@ -22,10 +23,10 @@ struct DiskSummary {
             (mark, title, detail) = (.busy, String(localized: "Disconnecting…"), problem)
         case .reconnecting:
             (mark, title, detail) = (.attention, String(localized: "Connection lost. Trying again…"),
-                                     isReplaced ? replaced : problem)
+                                     both)
         case .failed:
             (mark, title, detail) = (.attention, String(localized: "Not connected. Trying again…"),
-                                     isReplaced ? replaced : problem)
+                                     both)
         case .connected where isReplaced:
             (mark, title, detail) = (.attention, replaced,
                                      problem ?? String(localized: "Read only. Disconnect it to accept the new disk."))
