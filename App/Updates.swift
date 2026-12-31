@@ -1,8 +1,8 @@
 import Foundation
 
 /// Asks GitHub for the latest release, once a day unless turned off. It only
-/// tells: replacing the app or its driver needs every disk disconnected, so
-/// when to do it is up to the user.
+/// tells: replacing the app needs every disk disconnected, so when
+/// `UpdateInstaller` does it is up to the user.
 @MainActor
 final class Updates: ObservableObject {
     /// A version newer than this one.

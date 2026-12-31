@@ -20,6 +20,7 @@ agent() {
 target_store() {
     swiftc -swift-version 6 App/TargetStore.swift \
         Daemon/Sources/ISCSIKitCore/TargetSecrets.swift Daemon/Sources/ISCSIKitCore/KnownDisks.swift \
+        Daemon/Sources/ISCSIKitCore/Control.swift \
         Tests/TargetStore/TargetStoreTests.swift \
         -o "$out/target-store" && "$out/target-store"
 }

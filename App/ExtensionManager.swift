@@ -19,6 +19,16 @@ final class ExtensionManager: NSObject, ObservableObject {
     }
 
     @Published var status: Status = .unknown
+    /// CFBundleVersion of the driver that macOS uses.
+    @Published private(set) var installedBuild: String?
+    /// Whether macOS has said if there is one.
+    private(set) var hasAnswered = false
+
+    static var includedBuild: String? {
+        let driver = Bundle.main.bundleURL.appendingPathComponent(
+            "Contents/Library/SystemExtensions/\(dextIdentifier).dext")
+        return Bundle(url: driver)?.infoDictionary?["CFBundleVersion"] as? String
+    }
 
     private let log = Logger(subsystem: "com.taunais.iscsikit", category: "ExtensionManager")
     private var propertiesProbe: OSSystemExtensionRequest?
@@ -78,6 +88,8 @@ extension ExtensionManager: OSSystemExtensionRequestDelegate {
     func request(_ request: OSSystemExtensionRequest,
                  foundProperties properties: [OSSystemExtensionProperties]) {
         propertiesProbe = nil
+        installedBuild = properties.first { $0.isEnabled }?.bundleVersion
+        hasAnswered = true
         if properties.contains(where: { $0.isEnabled }) {
             status = .activated
         } else if properties.contains(where: { $0.isAwaitingUserApproval }) {
@@ -107,6 +119,7 @@ extension ExtensionManager: OSSystemExtensionRequestDelegate {
         if request === propertiesProbe {
             // No extension installed yet — probe reports an error, not a lie.
             propertiesProbe = nil
+            hasAnswered = true
             status = .unknown
             return
         }

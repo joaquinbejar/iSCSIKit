@@ -258,14 +258,7 @@ final class DaemonController: ObservableObject {
         problem = nil
         Task {
             defer { isChangingMode = false }
-            // A running agent is stopped through launchd: unregistering it alone
-            // could kill it during a flush.
-            let ready = await on ? stopAndWait() : Task.detached { AgentShutdown.prepare() }.value
-            guard ready, process == nil, AgentShutdown.activity() == .idle else {
-                problem = Problem(text: reply?.error.map(Self.localized)
-                    ?? String(localized: "The disks could not be disconnected. Close the files in use on them and try again."))
-                return
-            }
+            guard await letGo(agent: !on) else { return }
             do {
                 if on { try agent.register() } else { try await agent.unregister() }
                 logger.info("login agent \(on ? "registered" : "removed")")
@@ -273,6 +266,65 @@ final class DaemonController: ObservableObject {
                 problem = Problem(text: error.localizedDescription)
             }
         }
+    }
+
+    /// What to put back after an update.
+    struct Paused: Codable, Equatable {
+        var atLogin = false
+        var connected: [String] = []
+    }
+
+    /// Lets every disk go and leaves no daemon, before the app is replaced. Nil,
+    /// with `problem` set, if a disk is in use: nothing changes then. After it,
+    /// the app ends or calls `resume`.
+    func pause() async -> Paused? {
+        guard !isChangingMode else { return nil }
+        isChangingMode = true
+        problem = nil
+        let paused = Paused(atLogin: agentStatus == .enabled,
+                            connected: (reply?.targets ?? []).filter { $0.state != .disconnected }.map(\.key))
+        do {
+            guard await letGo(agent: paused.atLogin) else {
+                isChangingMode = false
+                return nil
+            }
+            if paused.atLogin { try await agent.unregister() }
+            return paused
+        } catch {
+            problem = Problem(text: error.localizedDescription)
+            isChangingMode = false
+            return nil
+        }
+    }
+
+    func resume(_ paused: Paused) {
+        isChangingMode = false
+        // Its daemon connects what was connected.
+        if paused.atLogin { return setConnectsAtLogin(true) }
+        guard !paused.connected.isEmpty else { return }
+        if reply == nil { start() }
+        Task {
+            defer { starting = false }
+            for key in paused.connected {
+                for _ in 0..<40 {
+                    if await send(.init(.connect, target: key)) || process == nil { break }
+                    try? await Task.sleep(for: .milliseconds(250))
+                }
+            }
+        }
+    }
+
+    /// False, with `problem` set, if a disk is in use.
+    private func letGo(agent: Bool) async -> Bool {
+        // A running agent is stopped through launchd: unregistering it alone
+        // could kill it during a flush.
+        let ready = await agent ? Task.detached { AgentShutdown.prepare() }.value : stopAndWait()
+        guard ready, process == nil, AgentShutdown.activity() == .idle else {
+            problem = Problem(text: reply?.error.map(Self.localized)
+                ?? String(localized: "The disks could not be disconnected. Close the files in use on them and try again."))
+            return false
+        }
+        return true
     }
 
     private func stopAndWait() async -> Bool {
