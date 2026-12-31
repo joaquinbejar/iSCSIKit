@@ -82,7 +82,8 @@ what matters elsewhere.
       sleep/wake, launchd login agent
 - [x] App in English and Spanish that finds the targets of a NAS and their LUNs
 - [x] Speed, response time and reconnections of each disk
-- [x] Notice of new versions, and a diagnostics file for problem reports
+- [x] Updates installed from the app, and a diagnostics file for problem reports
+- [x] A choice of network interface, and several network paths to a disk at once
 - [x] Dext ↔ daemon transport (async task notification, dequeue/complete)
       with an asynchronous pump: dozens of commands in flight per session
 - [x] Developer ID signing, notarization, DMG; entitlement model documented
@@ -92,7 +93,6 @@ what matters elsewhere.
 - [x] Transfers up to 1 MiB with software I/O. The older DMA path retains
       its single segment of 16 KiB.
 - [ ] Endurance test of 72 hours: stopped after 15, without errors
-- [ ] Multipath
 - [ ] More NAS models, tested as products
 
 > **Before you allow writing**
@@ -115,9 +115,10 @@ System Settings. Choose **Add Disk**, enter the address of your NAS, pick a
 target and choose Connect. Disks are read only by default (see Status). `docs/SIGNING.md` explains how to verify
 the signatures and entitlements of any build.
 
-Version 1.1.0 ships driver build 48, the same as 0.3.0. Its code is that of
-build 44. Before upgrading, choose **Disconnect All** and turn off
-**Connect at login** (up to 0.4.0, remove the login agent).
+Version 1.2.0 ships driver build 48, the same as 0.3.0. Its code is that of
+build 44. From 1.2.0 on, the app installs its updates. To upgrade from an
+earlier version, first choose **Disconnect All** and turn off **Connect at
+login** (up to 0.4.0, remove the login agent), and then replace the app.
 
 ## Performance
 
@@ -224,6 +225,10 @@ If the target refuses a write that has to be repeated, the next
 memory of the daemon: it does not cover the target losing power when the Mac
 loses it too, or while the daemon is not running. Waking from sleep also starts a new session.
 
+After a long outage macOS can give up on a disk that works again: its volumes are
+gone. The daemon then connects it again by itself. This does not happen
+if you unmount them.
+
 macOS does not repeat a `SYNCHRONIZE CACHE` that runs out of time: the application
 gets an error. When the target takes too long, the daemon answers TASK SET FULL,
 which macOS does repeat, about three times.
@@ -256,10 +261,16 @@ The app persists a target list and supervises the daemon for you:
 5. A target you disconnect stays disconnected at the next login. The others
    connect again.
 6. Once a day the app asks GitHub for the latest version, and tells you if there
-   is a newer one. It installs nothing. You can turn this off in **Settings**.
+   is a newer one. You can turn this off in **Settings**. **Install** downloads
+   it, checks that it has our signature and Apple's notarization, disconnects the
+   disks, replaces the app and opens it again, with the disks that were
+   connected. If a disk is in use, nothing changes.
 7. **Save Diagnostics** in **Settings** writes a text file with the versions, the
    state of the targets and the logs. It holds the names and addresses of your
    targets, so read it before you make it public. It holds no passwords.
+8. **Network**, in the details of a disk, chooses the interface of this Mac to
+   reach the NAS by, and adds up to three more paths: another address of the NAS,
+   another interface, or both. See below.
 
 The app keeps CHAP passwords in the login Keychain, where only the app and
 its daemon can read them. Passwords saved by versions before 0.3.0 are moved
@@ -273,7 +284,25 @@ resized, it is served read only until you choose **Accept This Disk** in its
 details, which show the size before and now. `connections.json`
 records which targets to connect at login and their place in the driver.
 
-The same can be asked from a terminal, through a socket in that folder that
+### Several network paths
+
+With more than one path, the daemon keeps a session open by each one and sends
+each command by the least busy. When a path fails, the disk goes on by the
+others, and the path is tried again by itself. What was on its way is sent
+again, after the target has confirmed that nothing of it is left to run.
+
+- Every address has to be of the same target and LUN. The daemon checks it.
+- The target has to accept several sessions at once from the same computer.
+  Most do. If it does not, the extra paths appear as not working.
+- An interface that you choose is the only one used for that path. If it is not
+  available, the path does not work.
+
+By hand, in `targets.json`: `"interface": "en0"` for the address in `url`, and
+`"paths": [{"address": "192.168.2.10:3260", "interface": "en1"}]` for the others.
+
+### From a terminal
+
+The daemon can be asked for the same from a terminal, through a socket in that folder that
 only your user can open:
 
 ```sh
@@ -290,7 +319,7 @@ project.yml                 XcodeGen spec (app + dext targets, signing)
 App/                        SwiftUI container app (dext activation UI)
 Dext/                       DriverKit extension (.iig interfaces + C++)
 Daemon/                     SwiftPM package
-  Sources/CLibISCSI/          libiscsi 1.20.3 with one fix (LGPL)
+  Sources/CLibISCSI/          libiscsi 1.20.3 with three changes (LGPL)
   Sources/CISCSIKitShared/    wire protocol shared with the dext
   Sources/ISCSIKitCore/       Swift iSCSI session wrapper
   Sources/iscsikitd/          CLI daemon + IOKit client + session pump

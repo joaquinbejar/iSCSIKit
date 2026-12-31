@@ -261,6 +261,75 @@ final class LiveSessionTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(r.residual, 0, line: line)
     }
 
+    /// A write held in a path that is cut arrives after a newer one went by the other.
+    func testALateWriteOfOnePathNeverOverwritesOneOfAnother() throws {
+        let port = events("port")[0], relay = URL(fileURLWithPath: #filePath)
+            .appendingPathComponent("../../../../Tests/endurance/relay.py").standardized.path
+        timer.cancel()
+        queue.sync { worker.stop() }
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let cuts = (0..<2).map { dir.appendingPathComponent("cut\($0)") }
+        let ports = try (0..<2).map { _ in try Self.freePort() }
+        let relays = try ports.indices.map { index in
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+            process.arguments = [relay, "127.0.0.1", port, "\(ports[index])", cuts[index].path]
+            try process.run()
+            return process
+        }
+        defer { relays.forEach { $0.terminate() } }
+        sleep(1)
+        let paths = MultipathTransport.Paths(count: 2), queue = queue
+        let now: () -> UInt64 = { clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1_000_000 }
+        var working: Set<Int> = []
+        worker = SessionWorker(
+            makeTransport: {
+                MultipathTransport(paths: paths, queue: queue, now: now, onPaths: { working = $0 }) { path, session, ends in
+                    LibiscsiTransport(url: .init(portal: "127.0.0.1:\(ports[path])", target: "iqn.test:t", lun: 0,
+                                                 chap: nil, targetChap: nil, interface: "lo0"),
+                                      session: session, queue: queue, endEarlierCommands: ends)
+                }
+            },
+            runLater: { queue.async(execute: $0) }, now: now,
+            report: { [weak self] command, outcome in
+                self?.lock.withLock { self?.outcomes[command.seq, default: []].append(outcome) }
+            })
+        try queue.sync { try worker.start() }
+        timer = DispatchSource.makeTimerSource(queue: queue)
+        timer.schedule(deadline: .now(), repeating: 0.1)
+        timer.setEventHandler { [weak self] in self?.worker.tick() }
+        timer.resume()
+        var lost = 0
+        for round in 0..<3 {
+            // The path that comes back waits before it joins again.
+            XCTAssertTrue(wait(20) { queue.sync { !working.isEmpty } })
+            let cut = cuts[queue.sync { paths.order[0] }]
+            FileManager.default.createFile(atPath: cut.path, contents: nil)
+            let late = (0..<4).map { _ in submit(lba: 64, write: UInt8(100 + round), timeout: 600) }
+            for seq in late { if case .timedOut? = outcome(seq) { lost += 1 } }
+            assertWritten(submit(lba: 64, write: UInt8(round + 1)))
+            try FileManager.default.removeItem(at: cut)
+            usleep(300_000)
+            assertData(submit(lba: 64), UInt8(round + 1))
+        }
+        XCTAssertGreaterThan(lost, 0, "nothing was held")
+    }
+
+    private static func freePort() throws -> Int {
+        let fd = socket(AF_INET, SOCK_STREAM, 0)
+        defer { close(fd) }
+        var address = sockaddr_in(), size = socklen_t(MemoryLayout<sockaddr_in>.size)
+        address.sin_family = sa_family_t(AF_INET)
+        address.sin_addr.s_addr = inet_addr("127.0.0.1")
+        let ok = withUnsafeMutablePointer(to: &address) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { Darwin.bind(fd, $0, size) == 0 && getsockname(fd, $0, &size) == 0 }
+        }
+        guard ok else { throw POSIXError(.EADDRINUSE) }
+        return Int(UInt16(bigEndian: address.sin_port))
+    }
+
     func testInterleavedMultiBurstTransfers() {
         // Different data in every block catches a truncated or repeated burst.
         let patterns = [0, 2048].map { start in
