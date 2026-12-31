@@ -111,11 +111,11 @@ what matters elsewhere.
 Download the notarized DMG from the
 [latest release](https://github.com/joaquinbejar/iSCSIKit/releases), drag
 iSCSIKit to Applications, launch it, click "Install Driver" and approve it in
-System Settings. Choose **Add Target**, enter the address of your NAS, pick a
-target and choose Connect. Targets are read only by default (see Status). `docs/SIGNING.md` explains how to verify
+System Settings. Choose **Add Disk**, enter the address of your NAS, pick a
+target and choose Connect. Disks are read only by default (see Status). `docs/SIGNING.md` explains how to verify
 the signatures and entitlements of any build.
 
-Version 1.0.0 ships driver build 48, the same as 0.3.0. Its code is that of
+Version 1.1.0 ships driver build 48, the same as 0.3.0. Its code is that of
 build 44. Before upgrading, choose **Disconnect All** and turn off
 **Connect at login** (up to 0.4.0, remove the login agent).
 
@@ -232,14 +232,15 @@ which macOS does repeat, about three times.
 
 The app persists a target list and supervises the daemon for you:
 
-1. **Add Target** lists the targets of the NAS at the address you enter and
+1. **Add Disk** lists the targets of the NAS at the address you enter and
    the LUNs of the one you pick. It asks for a user and password (CHAP) only
-   if the target does. You can also enter a full `iscsi://` address. A target
-   starts read only; turn on **Allow writing** for it if no other computer
-   uses that LUN.
+   if the target does. You can also enter a full `iscsi://` address. A disk
+   starts read only; turn on **Allow writing** in its details if no other
+   computer uses that LUN.
 2. **Connect** and **Disconnect** act on one target; the others go on. The
    app starts the daemon when it is needed and shows the state of each
-   target. Disconnecting unmounts its volumes first; if one is still busy
+   target. Select a disk and choose **Show Details** to see its activity and
+   address, allow writing or remove it. Disconnecting unmounts its volumes first; if one is still busy
    after a few attempts, the target stays connected and the app says why. A target that cannot be
    reached is tried again by itself.
 3. **Connect at login** registers the bundled daemon as a launchd agent
@@ -267,8 +268,9 @@ there the first time you open the app; entries you wrote by hand in
 daemon cannot read the Keychain: after a downgrade, add those targets again.
 
 `disks.json`, in the same folder, records which disk was first seen at each
-LUN address. If the LUN there is later replaced or resized, it is served read
-only until you choose **Accept This Disk** in the app. `connections.json`
+LUN address and, since 1.1.0, its size. If the LUN there is later replaced or
+resized, it is served read only until you choose **Accept This Disk** in its
+details, which show the size before and now. `connections.json`
 records which targets to connect at login and their place in the driver.
 
 The same can be asked from a terminal, through a socket in that folder that

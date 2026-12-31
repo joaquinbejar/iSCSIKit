@@ -18,6 +18,20 @@ final class KnownDisksTests: XCTestCase {
         XCTAssertNil(known.disks["b"])
     }
 
+    func testSizesGoWithTheirDisk() throws {
+        // As written by 1.0.0.
+        var known = try JSONDecoder().decode(KnownDisks.self, from: Data(#"{"disks": {"a": {"identity": 1}}}"#.utf8))
+        XCTAssertFalse(known.recognize(2, size: 200, at: "a"))
+        XCTAssertEqual(known.disks["a"], .init(identity: 1, replacement: 2, replacementSize: 200))
+        XCTAssertTrue(known.recognize(1, size: 100, at: "a"))
+        XCTAssertEqual(known.disks["a"], .init(identity: 1, size: 100), "learned when the same disk is seen again")
+        XCTAssertFalse(known.recognize(2, size: 200, at: "a"))
+        XCTAssertEqual(known.disks["a"], .init(identity: 1, replacement: 2, size: 100, replacementSize: 200))
+        known.confirmReplacement(at: "a")
+        XCTAssertEqual(known.disks["a"], .init(identity: 2, size: 200))
+        XCTAssertEqual(try JSONDecoder().decode(KnownDisks.self, from: JSONEncoder().encode(known)), known)
+    }
+
     func testKeyMatchesTheParsedURL() throws {
         let parser = try Initiator()
         for url in ["iscsi://h/iqn.2026-01.test:a/3", "iscsi://u%p/w@h:3260/iqn.2026-01.test:a/3",

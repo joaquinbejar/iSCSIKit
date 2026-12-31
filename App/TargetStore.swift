@@ -140,6 +140,25 @@ final class TargetStore: ObservableObject {
         KnownDisks.key(url: target.url).flatMap { knownDisks.disks[$0]?.replacement } != nil
     }
 
+    /// The size before and now of a disk that waits for confirmation, in words.
+    func sizes(of target: ISCSITarget) -> String? {
+        guard let disk = KnownDisks.key(url: target.url).flatMap({ knownDisks.disks[$0] }),
+              disk.replacement != nil, let now = disk.replacementSize else { return nil }
+        guard let before = disk.size else {
+            return String(localized: "Now: \(Self.size(now)). The previous size was not saved.")
+        }
+        if before == now {
+            return String(localized: "It has the same size as before, \(Self.size(now)), but it does not identify itself as the same disk.")
+        }
+        // Too close to look different when rounded.
+        let exact = Self.size(before) == Self.size(now)
+        return String(localized: "Before: \(Self.size(before, exact: exact)). Now: \(Self.size(now, exact: exact)).")
+    }
+
+    private static func size(_ bytes: UInt64, exact: Bool = false) -> String {
+        Int64(clamping: bytes).formatted(.byteCount(style: .decimal, allowedUnits: exact ? .bytes : .all))
+    }
+
     func confirmReplacement(_ target: ISCSITarget) {
         reloadKnownDisks()
         guard let key = KnownDisks.key(url: target.url) else { return }

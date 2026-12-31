@@ -1,4 +1,4 @@
-import Foundation
+import AppKit
 import ServiceManagement
 import os
 
@@ -11,12 +11,18 @@ final class DaemonController: ObservableObject {
     /// The last five minutes of each connected target, by key.
     @Published private(set) var history: [String: [Sample]] = [:]
     /// The last thing that went wrong with the daemon itself.
-    @Published private(set) var problem: String?
+    @Published private(set) var problem: Problem?
     /// Turning "Connect at login" on or off: the disks are being let go.
     @Published private(set) var isChangingMode = false
 
     @Published var daemonPath: String {
         didSet { UserDefaults.standard.set(daemonPath, forKey: "daemonPath") }
+    }
+
+    struct Problem: Equatable {
+        let text: String
+        /// The daemon ended by itself: its log says more.
+        var isStop = false
     }
 
     struct Sample: Identifiable, Equatable {
@@ -25,7 +31,7 @@ final class DaemonController: ObservableObject {
         let speed: Control.Speed
         var id: UInt64 { time }
     }
-    static let historyLength: TimeInterval = 300
+    nonisolated static let historyLength: TimeInterval = 300
 
     private var process: Process?
     private var starting = false
@@ -59,7 +65,7 @@ final class DaemonController: ObservableObject {
     }
 
     /// The daemon's messages are fixed English sentences: keys of our catalog.
-    static func localized(_ message: String) -> String {
+    nonisolated static func localized(_ message: String) -> String {
         Bundle.main.localizedString(forKey: message, value: message, table: nil)
     }
 
@@ -70,6 +76,11 @@ final class DaemonController: ObservableObject {
     func status(of target: ISCSITarget) -> Control.Target? {
         guard let key = KnownDisks.key(url: target.url) else { return nil }
         return reply?.targets.first { $0.key == key }
+    }
+
+    /// The daemon reads a target's settings when it connects it.
+    func canEdit(_ target: ISCSITarget) -> Bool {
+        [.disconnected, .failed].contains(status(of: target)?.state ?? .disconnected)
     }
 
     /// Nil: every target.
@@ -100,7 +111,7 @@ final class DaemonController: ObservableObject {
     private func request(_ command: Control.Request.Command, _ target: ISCSITarget?) -> Control.Request? {
         guard let target else { return .init(command) }
         guard let key = KnownDisks.key(url: target.url) else {
-            problem = String(localized: "The address of \(target.name) is not valid.")
+            problem = Problem(text: String(localized: "The address of \(target.name) is not valid."))
             return nil
         }
         return .init(command, target: key)
@@ -180,7 +191,7 @@ final class DaemonController: ObservableObject {
         // A failed daemon must be restartable; only a live process blocks.
         guard process == nil, !isChangingMode else { return }
         guard FileManager.default.isExecutableFile(atPath: daemonPath) else {
-            problem = String(localized: "The background process is missing: \(daemonPath)")
+            problem = Problem(text: String(localized: "The background process is missing: \(daemonPath)"))
             return
         }
         let process = Process()
@@ -196,7 +207,7 @@ final class DaemonController: ObservableObject {
             Task { @MainActor [weak self] in
                 self?.process = nil
                 guard code != 0 else { return }
-                self?.problem = String(localized: "The background process stopped: \(Self.lastLogLine())")
+                self?.problem = Problem(text: Self.lastLogLine(), isStop: true)
             }
         }
         do {
@@ -206,13 +217,15 @@ final class DaemonController: ObservableObject {
             problem = nil
             logger.info("daemon started, pid \(process.processIdentifier)")
         } catch {
-            problem = error.localizedDescription
+            problem = Problem(text: error.localizedDescription)
         }
     }
 
     /// ~/Library/Logs/iSCSIKit/daemon.log, truncated at each start.
     nonisolated static let logURL = FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask)[0]
         .appendingPathComponent("Logs/iSCSIKit/daemon.log")
+
+    static func showLogs() { NSWorkspace.shared.open(logURL.deletingLastPathComponent()) }
 
     private static func openLogFile() -> FileHandle? {
         try? FileManager.default.createDirectory(at: logURL.deletingLastPathComponent(),
@@ -249,15 +262,15 @@ final class DaemonController: ObservableObject {
             // could kill it during a flush.
             let ready = await on ? stopAndWait() : Task.detached { AgentShutdown.prepare() }.value
             guard ready, process == nil, AgentShutdown.activity() == .idle else {
-                problem = reply?.error.map(Self.localized)
-                    ?? String(localized: "The disks could not be disconnected. Close the files in use on them and try again.")
+                problem = Problem(text: reply?.error.map(Self.localized)
+                    ?? String(localized: "The disks could not be disconnected. Close the files in use on them and try again."))
                 return
             }
             do {
                 if on { try agent.register() } else { try await agent.unregister() }
                 logger.info("login agent \(on ? "registered" : "removed")")
             } catch {
-                problem = error.localizedDescription
+                problem = Problem(text: error.localizedDescription)
             }
         }
     }
@@ -278,7 +291,7 @@ final class DaemonController: ObservableObject {
     func changeDriver(_ change: () -> Void) {
         guard !usesDriver else { return }
         guard AgentShutdown.activity() == .idle else {
-            problem = String(localized: "A disk or a program is still using the driver.")
+            problem = Problem(text: String(localized: "A disk or a program is still using the driver."))
             return
         }
         problem = nil

@@ -27,6 +27,7 @@ final class SessionPump: @unchecked Sendable {
         var worker: SessionWorker!  // only on `queue`
         var timer: DispatchSourceTimer?
         var identity: UInt64 = 0  // of the LUN found at the first login
+        var size: UInt64 = 0  // its bytes
         var allowWrites: Bool     // set before any task is served
         var online = false        // under the pump's lock
         var activity = Control.Activity(since: Date(), time: 0)  // under the pump's lock
@@ -215,6 +216,7 @@ final class SessionPump: @unchecked Sendable {
         let probe = LibiscsiTransport(url: session.url, queue: session.queue, endEarlierCommands: false) { initiator in
             let capacity = try initiator.readCapacity(lun: session.url.lun)
             session.identity = try initiator.identity(of: session.url, capacity: capacity)
+            session.size = capacity.bytes
             let device = try initiator.inquiry(lun: session.url.lun)
             let gib = String(format: "%.1f", Double(capacity.bytes) / 1_073_741_824)
             say("target \(session.targetID): \(device), \(session.url.description), \(gib) GiB")
@@ -638,7 +640,7 @@ final class SessionPump: @unchecked Sendable {
         let recognized = try filesQueue.sync {
             let before = try KnownDisks.load(from: path)
             var known = before
-            let recognized = known.recognize(session.identity, at: key)
+            let recognized = known.recognize(session.identity, size: session.size, at: key)
             if known != before { try known.save(to: path) }
             return recognized
         }
