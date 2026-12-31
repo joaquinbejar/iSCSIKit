@@ -35,6 +35,13 @@ final class SessionPump: @unchecked Sendable {
         var allowWrites: Bool     // set before any task is served
         var online = false        // under the pump's lock
         var activity = Control.Activity(since: Date(), time: 0)  // under the pump's lock
+        var outage: Outage?       // under the pump's lock
+
+        struct Outage {
+            var start: UInt64
+            var end: UInt64?
+            let hadVolumes: Bool
+        }
 
         init(targetID: UInt64, urls: [Initiator.TargetURL], allowWrites: Bool) {
             self.allowWrites = allowWrites
@@ -86,6 +93,7 @@ final class SessionPump: @unchecked Sendable {
     /// Connecting and disconnecting block for a while: each on its own thread.
     private let workQueue = DispatchQueue(label: "com.taunais.iscsikit.work", attributes: .concurrent)
     private let filesQueue = DispatchQueue(label: "com.taunais.iscsikit.files")
+    private let outageQueue = DispatchQueue(label: "com.taunais.iscsikit.outage")
 
     private var timers: [DispatchSourceTimer] = []
     private var dextEventIndex: UInt64 = 0  // traceQueue
@@ -101,13 +109,18 @@ final class SessionPump: @unchecked Sendable {
         var snapshot: (_ targets: Set<UInt64>) throws -> [VolumeShutdown.Media] = MountedDisk.snapshot
         var prepare: (_ targets: Set<UInt64>, _ unreachable: (Set<UInt64>) -> String?) -> String? = MountedDisk.prepare
     }
+    /// Milliseconds: an outage that macOS may not survive, and the time that the
+    /// volumes have to come back by themselves.
+    struct Limits { var longOutage: UInt64 = 60_000, settle: UInt64 = 15_000 }
+    private let limits: Limits
     private let makeDriver: (DispatchQueue) throws -> TargetDriver
     private let disks: Disks
     private let exit: (Int32) -> Void
 
     init(makeDriver: @escaping (DispatchQueue) throws -> TargetDriver = { try DextClient(queue: $0) },
-         disks: Disks = Disks(), exit: @escaping (Int32) -> Void = { _exit($0) }) {
+         disks: Disks = Disks(), limits: Limits = Limits(), exit: @escaping (Int32) -> Void = { _exit($0) }) {
         self.makeDriver = makeDriver
+        self.limits = limits
         self.disks = disks
         self.exit = exit
     }
@@ -194,6 +207,7 @@ final class SessionPump: @unchecked Sendable {
             for key in order where lock.withLock({ connections.wants(key) }) { connect(key) }
         }
         every(1000, on: workQueue) { [weak self] in self?.retryFailed() }
+        every(1000, on: outageQueue) { [weak self] in self?.bringBackVolumes() }
     }
 
     private func every(_ ms: Int, on queue: DispatchQueue, _ body: @escaping () -> Void) {
@@ -584,6 +598,50 @@ final class SessionPump: @unchecked Sendable {
                 || reason.contains("still in use") else { return reason }
         logError(reason)
         return "A file or program is using the disk. Close it and try again."
+    }
+
+    /// After a long outage macOS may have given up on a disk that works again: it
+    /// is there, and its volumes are not. Connecting it again brings them back.
+    /// Without an outage, whoever unmounted them meant to.
+    private func bringBackVolumes() {
+        let now = Self.milliseconds()
+        let live = lock.withLock { () -> [(key: String, slot: UInt64, session: Session)] in
+            links.compactMap { key, link in
+                guard link.state == .connected, let slot = link.slot, let session = sessions[slot] else { return nil }
+                return (key, slot, session)
+            }
+        }
+        for (key, slot, session) in live {
+            let (online, outage) = lock.withLock { (session.online, session.outage) }
+            guard var next = outage else {
+                guard !online else { continue }
+                let had = hasVolumes(slot) == true
+                lock.withLock { session.outage = .init(start: now, hadVolumes: had) }
+                continue
+            }
+            if !online { next.end = nil } else if next.end == nil { next.end = now }
+            guard let end = next.end, now - end >= limits.settle else {
+                lock.withLock { session.outage = next }
+                continue
+            }
+            lock.withLock { session.outage = nil }
+            guard next.hadVolumes, end - next.start >= limits.longOutage, hasVolumes(slot) == false else { continue }
+            say("\(key): macOS gave up on the disk during the outage; connecting it again")
+            begin(key, from: [.connected], to: .disconnecting) { [self] link in
+                let problem = close(link)
+                lock.withLock {
+                    links[key]?.problem = problem
+                    links[key]?.state = problem == nil ? .failed : .connected
+                    links[key]?.nextTry = 0
+                }
+                if let problem { logError("\(key): not connected again: \(problem)") }
+            }
+        }
+    }
+
+    /// Nil if macOS does not say.
+    private func hasVolumes(_ slot: UInt64) -> Bool? {
+        (try? disks.snapshot([slot]))?.contains { $0.mountPoint != nil }
     }
 
     private func retryFailed() {

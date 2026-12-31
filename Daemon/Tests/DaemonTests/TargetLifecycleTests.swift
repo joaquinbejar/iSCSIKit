@@ -85,6 +85,7 @@ final class TargetLifecycleTests: XCTestCase, @unchecked Sendable {
     private let lock = NSLock()
     private var busy: [UInt64: String] = [:]
     private var exits: [Int32] = []
+    private var unmounted: Set<UInt64> = []
 
     private var config: URL { dir.appendingPathComponent("targets.json") }
 
@@ -137,11 +138,13 @@ final class TargetLifecycleTests: XCTestCase, @unchecked Sendable {
             },
             disks: .init(snapshot: { [self] slots in
                 driver.disks.intersection(slots).sorted().map {
-                    .init(target: $0, disk: "disk9\($0)", name: "disk9\($0)s1", id: $0, mountPoint: "/Volumes/T\($0)")
+                    .init(target: $0, disk: "disk9\($0)", name: "disk9\($0)s1", id: $0,
+                          mountPoint: lock.withLock { unmounted }.contains($0) ? nil : "/Volumes/T\($0)")
                 }
             }, prepare: { [self] slots, unreachable in
                 (driver.disks.isEmpty ? nil : unreachable(slots)) ?? lock.withLock { slots.compactMap { busy[$0] }.first }
             }),
+            limits: .init(longOutage: 2_000, settle: 1_500),
             exit: { [self] code in lock.withLock { exits.append(code) } })
         try pump.start(.file(config), idle: idle)
     }
@@ -288,6 +291,36 @@ final class TargetLifecycleTests: XCTestCase, @unchecked Sendable {
         servers.append(process)
         let text = String(decoding: output.fileHandleForReading.availableData, as: UTF8.self)
         return (process, try XCTUnwrap(Int(text.trimmingCharacters(in: .whitespacesAndNewlines))))
+    }
+
+    func testADiskThatMacOSGaveUpOnComesBack() throws {
+        let port = try server()
+        try list([("a", port)])
+        try start()
+        XCTAssertTrue(wait { target("a")?.state == .connected })
+        let since = try XCTUnwrap(target("a")?.activity?.since)
+        // Unmounted by the user: it stays so.
+        lock.withLock { unmounted = [0] }
+        XCTAssertFalse(wait(3) { target("a")?.state != .connected })
+        lock.withLock { unmounted = [] }
+        /// The connection after an outage: the same one, or a new one.
+        func outage(_ seconds: Double, lost: Bool) throws -> Date? {
+            servers.last!.terminate()
+            servers.last!.waitUntilExit()
+            XCTAssertTrue(wait { target("a")?.state == .reconnecting })
+            sleep(UInt32(seconds))
+            if lost { lock.withLock { unmounted = [0] } }
+            _ = try server(port: port)
+            XCTAssertTrue(wait(20) { target("a")?.state == .connected })
+            _ = wait(5) { target("a")?.activity?.since != since }
+            lock.withLock { unmounted = [] }
+            XCTAssertTrue(wait(20) { target("a")?.state == .connected })
+            return target("a")?.activity?.since
+        }
+        XCTAssertEqual(try outage(3, lost: false), since, "the volume is still there")
+        XCTAssertNotEqual(try outage(3, lost: true), since)
+        XCTAssertTrue(reads(0))
+        XCTAssertEqual(driver.disks, [0])
     }
 
     func testActivityCountsWhatReachedTheTarget() throws {
