@@ -34,6 +34,8 @@ public protocol PathTransport: SCSITransport {
 /// Everything runs on the session's queue, except `prepare` of the paths that join.
 public final class MultipathTransport: SCSITransport {
     public static let maxPaths = 4
+    /// Pings, one per second. Alone, a path gets more time (`LibiscsiTransport`).
+    static let silent = 5
     static let joinDelay: UInt64 = 15_000, joinDelayLimit: UInt64 = 21_600_000, settled: UInt64 = 30_000
 
     /// What is known of the paths; it outlives each session. Only on the queue.
@@ -176,6 +178,11 @@ public final class MultipathTransport: SCSITransport {
                 proven(before)
             }
             do {
+                // Another one answers, so it is not the target that is busy.
+                if path.transport.unansweredPings >= Self.silent,
+                   active.contains(where: { $0 !== path && $0.transport.unansweredPings <= 1 }) {
+                    throw ISCSIError.libiscsi("path \(path.index + 1) stopped answering")
+                }
                 let isAsked = try path.transport.keepAlive()
                 if isAsked, path.asked == nil { path.asked = epoch }
                 asked = isAsked && asked

@@ -219,6 +219,18 @@ final class MultipathTests: XCTestCase {
         XCTAssertEqual(made.filter { !$0.closed }.count, 0)
     }
 
+    func testASilentPathIsLeftSoonerWhenAnotherAnswers() throws {
+        let all = try start(.init(count: 2))
+        open(0)!.unansweredPings = 5
+        open(1)!.unansweredPings = 5
+        try all.keepAlive()
+        XCTAssertEqual(working, [0, 1], "nobody answers: the target can be busy")
+        open(1)!.unansweredPings = 1
+        try all.keepAlive()
+        XCTAssertEqual(working, [1])
+        all.close()
+    }
+
     /// It answers pings and logins, but commands run out of time there.
     func testAPathThatOnlySeemsToWorkIsAvoided() throws {
         let paths = MultipathTransport.Paths(count: 2), all = try start(paths)
