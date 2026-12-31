@@ -86,7 +86,7 @@ MainActor.assumeIsolated {
     for n in ["Photos","Archive","Scratch"] { _ = store.add(name: n, url: "iscsi://nas.example/iqn.2026-01.com.example:\(n.lowercased())/0") }
     func t(_ k: String, _ s: Control.State, _ p: String? = nil, _ w: Bool = false, _ v: [String] = []) -> Control.Target { var x = Control.Target(key: "iqn.2026-01.com.example:" + k, state: s, problem: p); x.writable = w; x.volumes = v; x.disk = "disk4"; return x }
     var reply = Control.Reply(targets: [t("storage.backup-volume-with-a-long-name/0", .connected, "A file or program is using the disk. Close it and try again.", true, ["/Volumes/Backup"]), t("media/1", .disconnected), t("photos/0", .failed, "The target does not accept the connection. Check that it is on, its address and port, and the user and password."), t("archive/0", .reconnecting), t("scratch/0", .connected)])
-    var k = KnownDisks(); _ = k.recognize(1, at: "iqn.2026-01.com.example:media/1"); _ = k.recognize(2, at: "iqn.2026-01.com.example:media/1")
+    var k = KnownDisks(); _ = k.recognize(1, size: 2_000_000_000_000, at: "iqn.2026-01.com.example:media/1"); _ = k.recognize(2, size: 4_000_000_000_000, at: "iqn.2026-01.com.example:media/1")
     try! k.save(to: KnownDisks.path(besides: path)); store.reloadKnownDisks()
     let busy = "iqn.2026-01.com.example:storage.backup-volume-with-a-long-name/0", now = Date()
     var activity = Control.Activity(since: now.addingTimeInterval(-7200), time: 0), samples: [DaemonController.Sample] = []
@@ -103,19 +103,52 @@ MainActor.assumeIsolated {
     let ud = UserDefaults(suiteName: suite + "u")!, updates = Updates(current: "0.7.0", defaults: ud) { Data(#"{"tag_name":"v0.10.0"}"#.utf8) }
     let quiet = Updates(current: "0.7.0", defaults: UserDefaults(suiteName: suite + "q")!) { throw URLError(.notConnectedToInternet) }
     Task { await updates.checkIfDue(); await quiet.check() }; pump(0.5)
+    let es = lang == "es"
+    @MainActor func has(_ w: NSWindow, _ name: String, _ texts: String...) {
+        for text in texts where !shows(w, text) { print("FAIL \(name) does not show \(text): \(windowText())"); Result.failures += 1 }
+        shot(w, "\(lang)-\(name)")
+    }
+    @MainActor func main(_ store: TargetStore, _ daemon: DaemonController, _ updates: Updates, _ ext: ExtensionManager, _ look: NSAppearance.Name = .aqua,
+                         _ size: NSSize = NSSize(width: 760, height: 520), details: UUID? = nil) -> NSWindow {
+        window(ContentView(store: store, daemon: daemon, updates: updates, details: details).environmentObject(ext), look, size)
+    }
     for (n, look) in [("light", NSAppearance.Name.aqua), ("dark", .darkAqua)] {
-        shot(window(ContentView(store: store, daemon: daemon, updates: updates).environmentObject(ext), look, NSSize(width: 680, height: 720)), "\(lang)-main-\(n)")
-        let w = window(ActivityView(key: busy, store: store, daemon: daemon), look, NSSize(width: 520, height: 480))
-        if !shows(w, "46 MB/s") { print("FAIL no speed: \(windowText())"); Result.failures += 1 }
-        shot(w, "\(lang)-activity-\(n)")
+        has(main(store, daemon, updates, ext, look, NSSize(width: 760, height: 720)), "main-\(n)", "46 MB/s", es ? "Dejar de reintentar" : "Stop Trying", es ? "Lectura y escritura" : "Read and write", "0.10.0")
+        has(main(store, daemon, quiet, ext, look, NSSize(width: 1080, height: 900), details: store.targets[0].id), "details-\(n)", es ? "Desde que se conectó" : "Since it was connected")
+        has(window(ActivityView(key: busy, store: store, daemon: daemon), look, NSSize(width: 640, height: 380)), "activity-\(n)", "46 MB/s")
+    }
+    has(main(store, daemon, quiet, ext, .aqua, NSSize(width: 640, height: 480)), "narrow", "46 MB/s")
+    has(window(ActivityView(key: busy, store: store, daemon: daemon), .aqua, NSSize(width: 440, height: 600)), "activity-narrow", "46 MB/s")
+    for (i, name) in ["connected", "changed", "failed", "reconnecting", "read-only"].enumerated() {
+        let w = window(DiskDetails(target: store.targets[i], store: store, daemon: daemon) { _ in }, .aqua, NSSize(width: 316, height: 840))
+        has(w, "panel-\(name)", es ? "Permitir escritura" : "Allow writing")
+    }
+    precondition(store.sizes(of: store.targets[1]) == (es ? "Antes: 2 TB. Ahora: 4 TB." : "Before: 2 TB. Now: 4 TB."), store.sizes(of: store.targets[1]) ?? "nil")
+    precondition(store.sizes(of: store.targets[0]) == nil)
+    for (size, now, text) in [(nil, 4_000_000_000_000, es ? "no se guardó" : "was not saved"), (4_000_000_000_000, 4_000_000_000_000, es ? "no se identifica" : "does not identify"),
+                              (4_000_000_000_000, 4_000_000_000_512, "512")] as [(UInt64?, UInt64, String)] {
+        var other = KnownDisks(); _ = other.recognize(1, size: size, at: "iqn.2026-01.com.example:media/1"); _ = other.recognize(2, size: now, at: "iqn.2026-01.com.example:media/1")
+        try! other.save(to: KnownDisks.path(besides: path)); store.reloadKnownDisks()
+        precondition(store.sizes(of: store.targets[1])!.contains(text), store.sizes(of: store.targets[1])!)
     }
     let empty = TargetStore(path: dir.appendingPathComponent("e/targets.json"), defaults: UserDefaults(suiteName: suite + "e")!, secrets: secrets)
-    let ext2 = ExtensionManager(); pump(0.5); ext2.status = .unknown
-    shot(window(ContentView(store: empty, daemon: DaemonController(config: path, daemonPath: helper, preview: Control.Reply()), updates: quiet).environmentObject(ext2), .aqua, NSSize(width: 560, height: 380)), "\(lang)-empty")
-    for (n, u) in [("", updates), ("-offline", quiet)] {
-        shot(window(SettingsView(daemon: daemon, updates: u).environmentObject(ext), .aqua, NSSize(width: 520, height: 620)), "\(lang)-settings\(n)")
+    let ext2 = ExtensionManager(); pump(0.5)
+    let off = DaemonController(config: path, daemonPath: helper, preview: Control.Reply())
+    // A daemon of its own would answer nothing: the driver can be changed only then.
+    for (name, status, text) in [("missing", .unknown, es ? "Controlador sin instalar" : "Driver not installed"), ("installing", .activating, es ? "Instalando" : "Installing"),
+                                 ("approve", .needsApproval, es ? "Abrir Ajustes" : "Open System"), ("failed", .failed("OSSystemExtensionErrorDomain 8"), "ErrorDomain 8"),
+                                 ("removed", .removalPendingReboot, es ? "próximo reinicio" : "next restart")] as [(String, ExtensionManager.Status, String)] {
+        ext2.status = status
+        has(main(store, off, quiet, ext2), "driver-\(name)", text)
     }
-    let es = lang == "es", size = NSSize(width: 480, height: 540)
+    ext2.status = .unknown
+    has(main(empty, off, quiet, ext2), "setup", es ? "2. Añade un disco" : "2. Add a disk")
+    has(main(empty, off, quiet, ext), "empty", es ? "Sin discos" : "No Disks")
+    has(main(store, DaemonController(config: path, daemonPath: helper, preview: Control.Reply(error: "macOS is still working with the disk. Try again.")), quiet, ext), "problem", es ? "sigue trabajando" : "still working")
+    for (n, u) in [("", updates), ("-offline", quiet)] {
+        shot(window(SettingsView(daemon: daemon, updates: u).environmentObject(ext), .aqua, NSSize(width: 560, height: 620)), "\(lang)-settings\(n)")
+    }
+    let size = NSSize(width: 520, height: 600)
     @MainActor func sheet() -> NSWindow { window(AddTargetView(store: empty, daemon: daemon), .aqua, size) }
 
     let a = sheet()

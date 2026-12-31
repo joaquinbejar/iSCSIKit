@@ -32,7 +32,10 @@ port() {
 }
 open_port=$(port "$out/open.log")
 chap_port=$(port "$out/chap.log")
+languages=()
 for language in en es; do
-    "$bundle/MacOS/window" "$out" $language "$helper" "$open_port" "$chap_port" -AppleLanguages "($language)"
+    "$bundle/MacOS/window" "$out" $language "$helper" "$open_port" "$chap_port" -AppleLanguages "($language)" &
+    languages+=($!)
 done
+for pid in "${languages[@]}"; do wait "$pid"; done
 echo "windows OK"

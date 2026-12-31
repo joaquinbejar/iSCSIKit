@@ -25,12 +25,12 @@ struct ISCSIKitApp: App {
                     }
                 }
         }
-        .defaultSize(width: 680, height: 460)
+        .defaultSize(width: 760, height: 520)
         WindowGroup("Activity", for: String.self) { $key in
             ActivityView(key: key ?? "", store: store, daemon: daemon)
         }
         .windowResizability(.contentMinSize)
-        .defaultSize(width: 520, height: 460)
+        .defaultSize(width: 640, height: 380)
         .restorationBehavior(.disabled)
         .commandsRemoved()
         Settings {

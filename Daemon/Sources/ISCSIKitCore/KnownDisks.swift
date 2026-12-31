@@ -9,6 +9,10 @@ public struct KnownDisks: Codable, Equatable, Sendable {
         public var identity: UInt64
         /// Another disk answered at this address, and nobody has confirmed it.
         public var replacement: UInt64?
+        /// Bytes of each one, for the user to compare. Nil if it was recorded
+        /// before 1.1.0.
+        public var size: UInt64?
+        public var replacementSize: UInt64?
     }
 
     public var disks: [String: Disk] = [:]
@@ -27,18 +31,21 @@ public struct KnownDisks: Codable, Equatable, Sendable {
     }
 
     /// True: the same disk as before, or the first one seen there.
-    public mutating func recognize(_ identity: UInt64, at key: String) -> Bool {
-        guard let known = disks[key] else {
-            disks[key] = Disk(identity: identity)
-            return true
+    public mutating func recognize(_ identity: UInt64, size: UInt64? = nil, at key: String) -> Bool {
+        var disk = disks[key] ?? Disk(identity: identity)
+        defer { disks[key] = disk }
+        guard disk.identity == identity else {
+            (disk.replacement, disk.replacementSize) = (identity, size)
+            return false
         }
-        disks[key]?.replacement = known.identity == identity ? nil : identity
-        return known.identity == identity
+        (disk.replacement, disk.replacementSize) = (nil, nil)
+        disk.size = size ?? disk.size
+        return true
     }
 
     public mutating func confirmReplacement(at key: String) {
-        guard let new = disks[key]?.replacement else { return }
-        disks[key] = Disk(identity: new)
+        guard let disk = disks[key], let new = disk.replacement else { return }
+        disks[key] = Disk(identity: new, size: disk.replacementSize)
     }
 
     public static func path(besides config: URL) -> URL {

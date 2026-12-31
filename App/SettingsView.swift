@@ -14,13 +14,13 @@ struct SettingsView: View {
                 HStack {
                     Button("Install Driver") { daemon.changeDriver { extensionManager.activate() } }
                         .disabled(daemon.usesDriver)
-                    Button("Remove Driver") { daemon.changeDriver { extensionManager.deactivate() } }
+                    Button("Remove Driver", role: .destructive) { daemon.changeDriver { extensionManager.deactivate() } }
                         .disabled(daemon.usesDriver || [.unknown, .removed, .removalPendingReboot]
                             .contains(extensionManager.status))
                 }
                 if daemon.usesDriver {
                     Text("Disconnect all targets and turn off “Connect at login” before changing the driver.")
-                        .font(.caption)
+                        .font(.subheadline)
                         .foregroundStyle(.secondary)
                 }
             }
@@ -37,25 +37,31 @@ struct SettingsView: View {
                 }
             }
             Section("Troubleshooting") {
-                Button("Save Diagnostics…") { saveDiagnostics() }
-                    .disabled(collecting)
-                Text("A text file with the state of the targets and the logs, to attach to a problem report. It includes the names and addresses of your targets, and no passwords.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                if let saveProblem { Text(saveProblem).foregroundStyle(.red) }
-                Button("Show Logs in Finder") {
-                    NSWorkspace.shared.open(DaemonController.logURL.deletingLastPathComponent())
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(spacing: 12) {
+                        Button("Save Diagnostics…") { saveDiagnostics() }
+                            .disabled(collecting)
+                        if collecting { Message(.busy, String(localized: "Saving the diagnostics…")) }
+                    }
+                    Text("A text file with the state of the targets and the logs, to attach to a problem report. It includes the names and addresses of your targets, and no passwords.")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                    if let saveProblem { Message(.error, saveProblem) }
                 }
-                TextField("Background process", text: $daemon.daemonPath)
-                    .font(.body.monospaced())
-                    .help("For development: the iscsikitd binary to use. It does not affect “Connect at login”.")
-                    .disabled(daemon.isRunning)
-                Button("Use the Included One") { daemon.daemonPath = DaemonController.includedDaemon }
-                    .disabled(daemon.isRunning || daemon.daemonPath == DaemonController.includedDaemon)
+                Button("Show Logs in Finder") { DaemonController.showLogs() }
+                DisclosureGroup("For development") {
+                    TextField("Background process", text: $daemon.daemonPath)
+                        .disabled(daemon.isRunning)
+                    Text("iscsikitd binary to use. It does not affect “Connect at login”.")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                    Button("Use the Included One") { daemon.daemonPath = DaemonController.includedDaemon }
+                        .disabled(daemon.isRunning || daemon.daemonPath == DaemonController.includedDaemon)
+                }
             }
         }
         .formStyle(.grouped)
-        .frame(width: 520)
+        .frame(width: 560)
         .fixedSize(horizontal: false, vertical: true)
     }
 
@@ -85,9 +91,9 @@ struct UpdateView: View {
     var body: some View {
         if let version = updates.available, let page = updates.page {
             HStack {
-                Label("Version \(version) is available", systemImage: "arrow.down.circle")
+                Message(.info, String(localized: "Version \(version) is available"))
                 Spacer()
-                Link("Show Download", destination: page)
+                Button("Show Download") { NSWorkspace.shared.open(page) }
             }
         }
     }
@@ -99,25 +105,19 @@ struct DriverStatusView: View {
     var body: some View {
         switch extensionManager.status {
         case .unknown:
-            Label("Driver not installed", systemImage: "circle.dashed")
+            Message(.off, String(localized: "Driver not installed"))
         case .activating:
-            Label("Installing the driver…", systemImage: "hourglass")
+            Message(.busy, String(localized: "Installing the driver…"))
         case .needsApproval:
-            Label("Approve the driver in System Settings › General › Login Items & Extensions",
-                  systemImage: "exclamationmark.triangle")
-                .foregroundStyle(.orange)
+            Message(.attention, String(localized: "Approve the driver in System Settings › General › Login Items & Extensions"))
         case .activated:
-            Label("Driver active", systemImage: "checkmark.circle.fill")
-                .foregroundStyle(.green)
+            Message(.ok, String(localized: "Driver active"))
         case .removalPendingReboot:
-            Label("Driver removed. macOS unloads it at the next restart, and System Settings lists it until then.",
-                  systemImage: "arrow.counterclockwise.circle")
-                .foregroundStyle(.orange)
+            Message(.attention, String(localized: "Driver removed. macOS unloads it at the next restart, and System Settings lists it until then."))
         case .removed:
-            Label("Driver removed", systemImage: "circle.dashed")
+            Message(.off, String(localized: "Driver removed"))
         case .failed(let message):
-            Label(message, systemImage: "xmark.circle.fill")
-                .foregroundStyle(.red)
+            Message(.error, message)
         }
     }
 }

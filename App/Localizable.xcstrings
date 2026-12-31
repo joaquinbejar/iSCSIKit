@@ -1,12 +1,62 @@
 {
   "sourceLanguage": "en",
   "strings": {
+    "%@ of %@ connected": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@ de %2$@ conectados"
+          }
+        }
+      }
+    },
+    "%@ of %@ connected, %@ need attention": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@ de %2$@ conectados, %3$@ necesitan atención"
+          }
+        }
+      }
+    },
+    "%@ of %@ connected, 1 needs attention": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@ de %2$@ conectados, 1 necesita atención"
+          }
+        }
+      }
+    },
     "%@/s": {
       "localizations": {
         "es": {
           "stringUnit": {
             "state": "translated",
             "value": "%@/s"
+          }
+        }
+      }
+    },
+    "1. Install the driver": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "1. Instala el controlador"
+          }
+        }
+      }
+    },
+    "2. Add a disk": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "2. Añade un disco"
           }
         }
       }
@@ -103,12 +153,12 @@
         }
       }
     },
-    "Add Target…": {
+    "Add Disk…": {
       "localizations": {
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Añadir target…"
+            "value": "Añadir disco…"
           }
         }
       }
@@ -119,6 +169,26 @@
           "stringUnit": {
             "state": "translated",
             "value": "Añade un LUN de tu NAS para usarlo como un disco de este Mac."
+          }
+        }
+      }
+    },
+    "Add a disk": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Añadir un disco"
+          }
+        }
+      }
+    },
+    "Address": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dirección"
           }
         }
       }
@@ -163,6 +233,16 @@
         }
       }
     },
+    "Approve the driver": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Aprueba el controlador"
+          }
+        }
+      }
+    },
     "Approve the driver in System Settings › General › Login Items & Extensions": {
       "localizations": {
         "es": {
@@ -193,6 +273,26 @@
         }
       }
     },
+    "Before you replace the app, disconnect all the disks and turn off “Connect at login”.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Antes de sustituir la app, desconecta todos los discos y desactiva «Conectar al iniciar sesión»."
+          }
+        }
+      }
+    },
+    "Before: %@. Now: %@.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Antes: %1$@. Ahora: %2$@."
+          }
+        }
+      }
+    },
     "CHAP user and password (optional)": {
       "localizations": {
         "es": {
@@ -209,6 +309,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Cancelar"
+          }
+        }
+      }
+    },
+    "Check the address, and that the NAS is on.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Comprueba la dirección y que el NAS esté encendido."
           }
         }
       }
@@ -263,12 +373,12 @@
         }
       }
     },
-    "Connect this target to see its activity.": {
+    "Connect this disk to see its activity.": {
       "localizations": {
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Conecta este target para ver su actividad."
+            "value": "Conecta este disco para ver su actividad."
           }
         }
       }
@@ -343,12 +453,12 @@
         }
       }
     },
-    "Different disk or size than before: read only": {
+    "Different disk or size than before": {
       "localizations": {
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "No es el mismo disco o tamaño de antes: solo lectura"
+            "value": "No es el mismo disco o tamaño de antes"
           }
         }
       }
@@ -393,12 +503,12 @@
         }
       }
     },
-    "Disconnect the target to change this. Needs macOS 27.3 or later.": {
+    "Disconnect the disk to change this. Needs macOS 27.3 or later.": {
       "localizations": {
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Desconecta el target para cambiarlo. Requiere macOS 27.3 o posterior."
+            "value": "Desconecta el disco para cambiarlo. Requiere macOS 27.3 o posterior."
           }
         }
       }
@@ -409,6 +519,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Desconectado"
+          }
+        }
+      }
+    },
+    "Disconnected. See its details to accept the new disk.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Desconectado. Abre sus detalles para aceptar el disco nuevo."
           }
         }
       }
@@ -439,6 +559,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Disco"
+          }
+        }
+      }
+    },
+    "Disk (LUN)": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Disco (LUN)"
           }
         }
       }
@@ -503,12 +633,12 @@
         }
       }
     },
-    "For development: the iscsikitd binary to use. It does not affect “Connect at login”.": {
+    "For development": {
       "localizations": {
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Para desarrollo: el binario iscsikitd que se usa. No afecta a «Conectar al iniciar sesión»."
+            "value": "Para desarrollo"
           }
         }
       }
@@ -519,6 +649,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "En el Finder: %@"
+          }
+        }
+      }
+    },
+    "In System Settings › General › Login Items & Extensions. The disks cannot connect until then.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "En Ajustes del Sistema › General › Ítems de inicio y extensiones. Hasta entonces los discos no se pueden conectar."
           }
         }
       }
@@ -539,6 +679,46 @@
           "stringUnit": {
             "state": "translated",
             "value": "Instalando el controlador…"
+          }
+        }
+      }
+    },
+    "It has the same size as before, %@, but it does not identify itself as the same disk.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tiene el mismo tamaño que antes, %@, pero no se identifica como el mismo disco."
+          }
+        }
+      }
+    },
+    "It is added as read only. You can allow writing later, in its details.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Se añade como solo lectura. Puedes permitir la escritura después, en sus detalles."
+          }
+        }
+      }
+    },
+    "It is not the same disk or size as before. Disconnect it, accept the new disk and connect it again.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No es el mismo disco o tamaño de antes. Desconéctalo, acepta el disco nuevo y vuelve a conectarlo."
+          }
+        }
+      }
+    },
+    "It is read only until you accept the disk that is there now.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Es de solo lectura hasta que aceptes el disco que hay ahora."
           }
         }
       }
@@ -575,16 +755,6 @@
         }
       }
     },
-    "LUN": {
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "LUN"
-          }
-        }
-      }
-    },
     "Log In": {
       "localizations": {
         "es": {
@@ -611,6 +781,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Buscar una versión nueva una vez al día"
+          }
+        }
+      }
+    },
+    "Looking for targets on %@…": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Buscando targets en %@…"
           }
         }
       }
@@ -655,12 +835,22 @@
         }
       }
     },
-    "No Targets": {
+    "No Disks": {
       "localizations": {
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Sin targets"
+            "value": "Sin discos"
+          }
+        }
+      }
+    },
+    "No disks yet": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Todavía no hay discos"
           }
         }
       }
@@ -686,22 +876,52 @@
         }
       }
     },
-    "Not Connected": {
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Sin conexión"
-          }
-        }
-      }
-    },
     "Not connected. Trying again…": {
       "localizations": {
         "es": {
           "stringUnit": {
             "state": "translated",
             "value": "Sin conexión. Reintentando…"
+          }
+        }
+      }
+    },
+    "Now: %@. The previous size was not saved.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ahora: %@. El tamaño anterior no se guardó."
+          }
+        }
+      }
+    },
+    "Off by default. Turn it on only if no other computer uses this LUN. Needs macOS 27.3 or later.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Desactivada por defecto. Actívala solo si ningún otro ordenador usa este LUN. Requiere macOS 27.3 o posterior."
+          }
+        }
+      }
+    },
+    "Open System Settings": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Abrir Ajustes del Sistema"
+          }
+        }
+      }
+    },
+    "Open in a Window": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Abrir en una ventana"
           }
         }
       }
@@ -726,12 +946,42 @@
         }
       }
     },
-    "Reading %@, writing %@": {
+    "Read and write": {
       "localizations": {
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Lectura: %1$@; escritura: %2$@"
+            "value": "Lectura y escritura"
+          }
+        }
+      }
+    },
+    "Read only": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Solo lectura"
+          }
+        }
+      }
+    },
+    "Read only. Disconnect it to accept the new disk.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Solo lectura. Desconéctalo para aceptar el disco nuevo."
+          }
+        }
+      }
+    },
+    "Reading the disks of this target…": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Leyendo los discos de este target…"
           }
         }
       }
@@ -806,12 +1056,52 @@
         }
       }
     },
+    "Saving the diagnostics…": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Guardando el diagnóstico…"
+          }
+        }
+      }
+    },
+    "Select a disk to see its details.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Elige un disco para ver sus detalles."
+          }
+        }
+      }
+    },
+    "Set up iSCSIKit": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Configurar iSCSIKit"
+          }
+        }
+      }
+    },
     "Show %@ in Finder": {
       "localizations": {
         "es": {
           "stringUnit": {
             "state": "translated",
             "value": "Mostrar %@ en el Finder"
+          }
+        }
+      }
+    },
+    "Show Details": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mostrar detalles"
           }
         }
       }
@@ -832,6 +1122,26 @@
           "stringUnit": {
             "state": "translated",
             "value": "Mostrar los registros en el Finder"
+          }
+        }
+      }
+    },
+    "Show in Finder": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mostrar en el Finder"
+          }
+        }
+      }
+    },
+    "Since it was connected": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Desde que se conectó"
           }
         }
       }
@@ -947,12 +1257,12 @@
         }
       }
     },
-    "The background process stopped: %@": {
+    "The background process stopped": {
       "localizations": {
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "El proceso en segundo plano se ha detenido: %@"
+            "value": "El proceso en segundo plano se ha detenido"
           }
         }
       }
@@ -988,12 +1298,32 @@
         }
       }
     },
+    "The disks cannot connect without it.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sin él, los discos no se pueden conectar."
+          }
+        }
+      }
+    },
     "The disks could not be disconnected. Close the files in use on them and try again.": {
       "localizations": {
         "es": {
           "stringUnit": {
             "state": "translated",
             "value": "No se han podido desconectar los discos. Cierra los archivos en uso y vuelve a intentarlo."
+          }
+        }
+      }
+    },
+    "The driver could not be changed": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se ha podido cambiar el controlador"
           }
         }
       }
@@ -1142,6 +1472,16 @@
         }
       }
     },
+    "This Mac has an earlier version than macOS 27.3, which writing needs.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Este Mac tiene una versión anterior a macOS 27.3, la que hace falta para escribir."
+          }
+        }
+      }
+    },
     "This target asks for a user and password (CHAP)": {
       "localizations": {
         "es": {
@@ -1262,6 +1602,16 @@
         }
       }
     },
+    "Writing is allowed, but this disk is connected as read only.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La escritura está permitida, pero este disco está conectado en solo lectura."
+          }
+        }
+      }
+    },
     "You have the latest version.": {
       "localizations": {
         "es": {
@@ -1278,6 +1628,26 @@
           "stringUnit": {
             "state": "translated",
             "value": "Tus targets se conectan al iniciar sesión, sin abrir la app. Los que desconectes siguen desconectados."
+          }
+        }
+      }
+    },
+    "iscsikitd binary to use. It does not affect “Connect at login”.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Binario iscsikitd que se usa. No afecta a «Conectar al iniciar sesión»."
+          }
+        }
+      }
+    },
+    "macOS asks you to approve it in System Settings.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "macOS te pide que lo apruebes en Ajustes del Sistema."
           }
         }
       }
@@ -1300,6 +1670,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "macOS sigue trabajando con el disco. Vuelve a intentarlo."
+          }
+        }
+      }
+    },
+    "macOS unloads it at the next restart, and System Settings lists it until then.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "macOS lo descarga en el próximo reinicio; hasta entonces sigue en Ajustes del Sistema."
           }
         }
       }
