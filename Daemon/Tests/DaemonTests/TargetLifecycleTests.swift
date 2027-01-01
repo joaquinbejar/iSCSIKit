@@ -89,6 +89,7 @@ final class TargetLifecycleTests: XCTestCase, @unchecked Sendable {
     private var inUse: Set<UInt64> = []
     private var hasSecond = false  // another volume in each disk, always mounted at first
     private var secondUnmounted = false
+    private var unknownYet: Set<UInt64> = []  // macOS has not looked at these volumes
 
     private var config: URL { dir.appendingPathComponent("targets.json") }
 
@@ -149,7 +150,10 @@ final class TargetLifecycleTests: XCTestCase, @unchecked Sendable {
                 }
             }, prepare: { [self] slots, unreachable in
                 (driver.disks.isEmpty ? nil : unreachable(slots)) ?? lock.withLock { slots.compactMap { busy[$0] }.first }
-            }, volumes: { $0.map { .init(id: $0.id, name: $0.name, format: "apfs", mountPoint: $0.mountPoint) } },
+            }, volumes: { [self] media in
+                let unknownYet = lock.withLock { self.unknownYet }
+                return media.filter { !unknownYet.contains($0.id) }.map { .init(id: $0.id, name: $0.name, format: "apfs", mountPoint: $0.mountPoint) }
+            },
             change: { [self] volume, mount in
                 usleep(300_000)
                 return lock.withLock {
@@ -431,6 +435,16 @@ final class TargetLifecycleTests: XCTestCase, @unchecked Sendable {
         XCTAssertTrue(wait { target("a")?.state == .disconnected })
         XCTAssertEqual(lock.withLock { secondUnmounted }, false, "it was mounted before the disk went")
         XCTAssertEqual(driver.disks, [])
+    }
+
+    func testAVolumeThatMacOSKnowsLaterIsListed() throws {
+        try list([("a", server())])
+        lock.withLock { (unmounted, unknownYet) = ([0], [0]) }
+        try start()
+        XCTAssertTrue(wait { target("a")?.state == .connected && driver.disks == [0] })
+        XCTAssertEqual(target("a")?.allVolumes, [])
+        lock.withLock { unknownYet = [] }  // nothing else changes in the disk
+        XCTAssertTrue(wait { target("a")?.allVolumes?.count == 1 })
     }
 
     func testTheSettingForTheLoginWinsOverHowItWasLeft() throws {

@@ -94,8 +94,9 @@ final class SessionPump: @unchecked Sendable {
     private var operations = 0                  // connecting or disconnecting now
     private var stopping = false
     private var stopProblem: String?
-    /// What macOS says of each volume, while nothing changes in its disk.
-    private var described: [UInt64: (media: [VolumeShutdown.Media], volumes: [Control.Volume])] = [:]
+    /// What macOS says of each volume. Asked again after a few seconds: it may
+    /// know one later than its disk, and a locked one changes nothing else.
+    private var described: [UInt64: (media: [VolumeShutdown.Media], volumes: [Control.Volume], at: TimeInterval)] = [:]
 
     /// Connecting and disconnecting block for a while: each on its own thread.
     private let workQueue = DispatchQueue(label: "com.taunais.iscsikit.work", attributes: .concurrent)
@@ -468,16 +469,21 @@ final class SessionPump: @unchecked Sendable {
     private func describe(_ media: [VolumeShutdown.Media]) -> [UInt64: [Control.Volume]] {
         let space = media.contains { $0.mountPoint != nil } ? MountedDisk.space() : [:]
         let old = lock.withLock { described }
+        let now = ProcessInfo.processInfo.systemUptime
         var new = old.filter { _ in false }
         for (slot, mine) in Dictionary(grouping: media, by: \.target) {
-            if let known = old[slot], known.media == mine { new[slot] = known } else { new[slot] = (mine, disks.volumes(mine)) }
+            if let known = old[slot], known.media == mine, now - known.at < 5 {
+                new[slot] = known
+            } else {
+                new[slot] = (mine, disks.volumes(mine), now)
+            }
         }
         lock.withLock { described = new }
         return new.mapValues { entry in
             entry.volumes.map { volume in
-                guard let now = volume.mountPoint.flatMap({ space[$0] }) else { return volume }
+                guard let bytes = volume.mountPoint.flatMap({ space[$0] }) else { return volume }
                 var volume = volume
-                (volume.size, volume.free) = (now.size, now.free)
+                (volume.size, volume.free) = (bytes.size, bytes.free)
                 return volume
             }
         }
