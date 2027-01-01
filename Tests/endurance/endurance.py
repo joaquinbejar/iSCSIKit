@@ -10,12 +10,14 @@ PLAN.json, which may have passwords and is never printed:
     {"targets": [{"url": "iscsi://host:3260/iqn.example:disk/0", "volume": "DISK",
                   "bytes": 2147483648, "pause": 20,
                   "relay": ["host", 3260, 3460]}],
-     "power": ["command", "that", "resets", "a", "virtual", "machine"]}
+     "power": ["command", "that", "resets", "a", "virtual", "machine"],
+     "boots": ["host", 3260]}
 
 With `relay`, the outages go through a local relay (host, port, local port) and
 `url` has to point to it. For a disk with several paths, `paths` is as in
 targets.json and `relays` is a list of them; an outage takes one or all. With `power`, one outage in four is that command
-instead: the machine loses what it had not written, and has to start by itself. The last line
+instead: the machine loses what it had not written, and has to start by itself. `boots` is where
+it serves, and its time to start does not count. The last line
 is `SOAK OK` or `SOAK FAILED`, with the code hash of the daemon. After a failure everything is left as it was.
 """
 import argparse
@@ -27,6 +29,7 @@ import os
 import plistlib
 import random
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -100,6 +103,18 @@ def ready():
 
 def whole():
     return ready() and all(all(t.get("paths") or [True]) for t in status())
+
+
+def serves(host, port):
+    """A forwarder takes the connection and closes it while nobody listens behind."""
+    try:
+        with socket.create_connection((host, port), 5) as link:
+            link.settimeout(4)
+            return bool(link.recv(1))
+    except socket.timeout:
+        return True
+    except OSError:
+        return False
 
 
 def check_disks():
@@ -260,6 +275,10 @@ def main():
                 except subprocess.TimeoutExpired:
                     pass  # it does not say goodbye
                 time.sleep(15)
+                if "boots" in plan:  # a busy host can take minutes: that time is not ours
+                    off = time.monotonic()
+                    wait(lambda: serves(*plan["boots"]), "the NAS that lost power", 2400)
+                    say(f"the NAS serves again after {time.monotonic() - off + 15:.0f} s")
                 stats["powercuts"] += 1
             else:
                 (name, files), seconds = random.choice(cuts), random.choice([1, 3, 8, 15, 20, 40, 90])
@@ -272,6 +291,8 @@ def main():
                 stats["cuts"] += 1
             wait(ready, "every disk", 240)
             wait(whole, "every path", 600)
+            for writer in writers:
+                writer.last = time.time()
             time.sleep(5)
             say(what + "; errors", stats["errors"] - before)
             next_cut = time.time() + random.uniform(.5, 1.5) * args.cut
