@@ -95,6 +95,16 @@ final class LiveSessionTests: XCTestCase, @unchecked Sendable {
         try launch()  // for tearDown
     }
 
+    func testABlockedNetworkIsNotBlamedOnTheTarget() {
+        for text in ["Connect failed with errno : No route to host(65)",
+                     "iscsi_service: socket error No route to host(65) while connecting.",
+                     "iscsi_service: socket error Network is unreachable(51) while connecting."] {
+            XCTAssertTrue("\(Initiator.explain(text))".contains("Local Network"), text)
+        }
+        let late = Initiator.explain("iscsi_service: socket error Operation timed out(60) while connecting.")
+        XCTAssertTrue("\(late)".contains("did not answer in time"), "\(late)")
+    }
+
     /// Whatever listens there, and wherever it hangs up, the answer is an error.
     func testAServerThatIsNotISCSI() throws {
         for (reply, afterLogin) in [("", false), ("HTTP/1.1 400 Bad Request\r\n\r\n", false), ("", true)] {

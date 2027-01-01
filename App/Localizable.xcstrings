@@ -2275,6 +2275,17 @@
         }
       }
     },
+    "This Mac cannot reach the target. Check its address and the network, and that iSCSIKit is on in System Settings > Privacy & Security > Local Network.": {
+      "extractionState": "manual",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Este Mac no llega al target. Comprueba su dirección y la red, y que iSCSIKit está activado en Ajustes del Sistema > Privacidad y seguridad > Red local."
+          }
+        }
+      }
+    },
     "This Mac has an earlier version than macOS 27.3, which writing needs.": {
       "localizations": {
         "es": {

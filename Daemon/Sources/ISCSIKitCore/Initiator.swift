@@ -68,14 +68,24 @@ public final class Initiator {
         ISCSIError.libiscsi("The target did not answer in time. Check its address and the network.")
 
     func lastError() -> ISCSIError {
-        let text = iscsi_get_error(context).map { String(cString: $0) } ?? "unknown libiscsi error"
-        // What libiscsi says when nobody takes the connection, and also when the
-        // target closes it at the same time as it refuses the login.
-        guard !text.contains("Can not reconnect right now") else {
+        Self.explain(iscsi_get_error(context).map { String(cString: $0) } ?? "unknown libiscsi error")
+    }
+
+    static func explain(_ text: String) -> ISCSIError {
+        // macOS answers this at once when iSCSIKit may not use the local network.
+        if [EHOSTUNREACH, ENETUNREACH, ENETDOWN].contains(where: { text.contains("\(String(cString: strerror($0)))(") }) {
+            return .libiscsi("This Mac cannot reach the target. Check its address and the network, and that iSCSIKit "
+                             + "is on in System Settings > Privacy & Security > Local Network.")
+        }
+        // When nobody takes the connection, and also when the target closes it at
+        // the same time as it refuses the login.
+        if text.contains("Operation timed out") { return noAnswer }
+        if ["Can not reconnect right now", "while connecting", "POLLHUP", "iscsi_service: socket error"]
+            .contains(where: text.contains) {
             return .libiscsi("The target does not accept the connection. Check that it is on, its address and port, "
                              + "and the user and password.")
         }
-        if text.contains("timed out") { return Self.noAnswer }
+        if text.contains("timed out") { return noAnswer }
         if text.contains("network interface not available") {
             return .libiscsi("The network interface chosen for this disk is not available.")
         }
