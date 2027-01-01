@@ -939,6 +939,10 @@ final class SessionPump: @unchecked Sendable {
                          + (result.sense.isEmpty ? "" : " sense=\(result.sense.map { String(format: "%02x", $0) }.joined())"))
             response.status = result.status
             dataIn = result.dataIn
+            if [0x1A, 0x5A].contains(command.cdb.first), result.status == 0,
+               lock.withLock({ sessions[command.targetID]?.allowWrites == false }) {
+                dataIn = ReadOnlyPolicy.markingProtected(dataIn, to: command.cdb)
+            }
             response.bytesTransferred = command.direction == .write
                 ? Self.written(command, result) : UInt64(dataIn.count)
             withUnsafeMutableBytes(of: &response.sense) { buffer in
