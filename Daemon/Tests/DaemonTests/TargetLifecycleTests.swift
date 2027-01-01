@@ -86,6 +86,10 @@ final class TargetLifecycleTests: XCTestCase, @unchecked Sendable {
     private var busy: [UInt64: String] = [:]
     private var exits: [Int32] = []
     private var unmounted: Set<UInt64> = []
+    private var inUse: Set<UInt64> = []
+    private var hasSecond = false  // another volume in each disk, always mounted at first
+    private var secondUnmounted = false
+    private var unknownYet: Set<UInt64> = []  // macOS has not looked at these volumes
 
     private var config: URL { dir.appendingPathComponent("targets.json") }
 
@@ -137,20 +141,35 @@ final class TargetLifecycleTests: XCTestCase, @unchecked Sendable {
                 return driver
             },
             disks: .init(snapshot: { [self] slots in
-                driver.disks.intersection(slots).sorted().map {
-                    .init(target: $0, disk: "disk9\($0)", name: "disk9\($0)s1", id: $0,
-                          mountPoint: lock.withLock { unmounted }.contains($0) ? nil : "/Volumes/T\($0)")
+                let (unmounted, hasSecond, secondUnmounted) = lock.withLock { (self.unmounted, self.hasSecond, self.secondUnmounted) }
+                return driver.disks.intersection(slots).sorted().flatMap { slot -> [VolumeShutdown.Media] in
+                    let first = VolumeShutdown.Media(target: slot, disk: "disk9\(slot)", name: "disk9\(slot)s1", id: slot,
+                                                     mountPoint: unmounted.contains(slot) ? nil : "/Volumes/T\(slot)")
+                    return [first] + (hasSecond ? [.init(target: slot, disk: "disk9\(slot)", name: "disk9\(slot)s2", id: slot + 100,
+                                                         mountPoint: secondUnmounted ? nil : "/Volumes/U\(slot)")] : [])
                 }
             }, prepare: { [self] slots, unreachable in
                 (driver.disks.isEmpty ? nil : unreachable(slots)) ?? lock.withLock { slots.compactMap { busy[$0] }.first }
+            }, volumes: { [self] media in
+                let unknownYet = lock.withLock { self.unknownYet }
+                return media.filter { !unknownYet.contains($0.id) }.map { .init(id: $0.id, name: $0.name, format: "apfs", mountPoint: $0.mountPoint) }
+            },
+            change: { [self] volume, mount in
+                usleep(300_000)
+                return lock.withLock {
+                    if inUse.contains(volume.id) { return "diskutil exited with status 1" }
+                    if volume.id >= 100 { secondUnmounted = !mount }
+                    else if mount { unmounted.remove(volume.id) } else { unmounted.insert(volume.id) }
+                    return nil
+                }
             }),
             limits: .init(longOutage: 2_000, settle: 1_500),
             exit: { [self] code in lock.withLock { exits.append(code) } })
         try pump.start(.file(config), idle: idle)
     }
 
-    private func ask(_ command: Control.Request.Command, _ name: String? = nil) throws -> Control.Reply {
-        try Control.send(.init(command, target: name.map { "iqn.test:\($0)/0" }), to: Control.path(besides: config))
+    private func ask(_ command: Control.Request.Command, _ name: String? = nil, volume: UInt64? = nil) throws -> Control.Reply {
+        try Control.send(.init(command, target: name.map { "iqn.test:\($0)/0" }, volume: volume), to: Control.path(besides: config))
     }
     private func target(_ name: String) -> Control.Target? {
         try? ask(.status).targets.first { $0.key == "iqn.test:\(name)/0" }
@@ -371,6 +390,83 @@ final class TargetLifecycleTests: XCTestCase, @unchecked Sendable {
         _ = try ask(.connect)
         XCTAssertTrue(wait { target("a")?.state == .connected })
         XCTAssertEqual(target("a")?.disk, "disk95")
+    }
+
+    func testOneVolumeGoesAndComesBackWithoutTheOther() throws {
+        let port = try server()
+        try list([("a", port)])
+        lock.withLock { hasSecond = true }
+        try start()
+        XCTAssertTrue(wait { target("a")?.allVolumes?.count == 2 })
+        let since = target("a")?.activity?.since
+        func point(_ id: UInt64) -> String? { target("a")?.allVolumes?.first { $0.id == id }?.mountPoint }
+        func settled() -> Bool { wait { target("a").map { $0.changingVolume == nil } ?? false } }
+
+        XCTAssertEqual(try ask(.unmount, "a", volume: 0).targets.first?.changingVolume, 0)
+        _ = try ask(.unmount, "a", volume: 100)  // one at a time: this one is ignored
+        XCTAssertTrue(settled())
+        XCTAssertNil(point(0))
+        XCTAssertEqual(point(100), "/Volumes/U0")
+        XCTAssertTrue(reads(0))
+        _ = try ask(.mount, "a", volume: 0)
+        XCTAssertTrue(settled())
+        XCTAssertEqual(point(0), "/Volumes/T0")
+        XCTAssertEqual(target("a")?.activity?.since, since, "the same connection")
+
+        lock.withLock { inUse = [0] }
+        _ = try ask(.unmount, "a", volume: 0)
+        XCTAssertTrue(settled())
+        XCTAssertEqual(target("a")?.volumeProblem, "A file or program is using the volume. Close it and try again.")
+        XCTAssertTrue(point(0) != nil && point(100) != nil && target("a")?.state == .connected)
+        _ = try ask(.unmount, "a", volume: 7)
+        XCTAssertTrue(settled())
+        XCTAssertEqual(target("a")?.volumeProblem, "That volume is no longer there.")
+
+        // Ejected by somebody else: nothing to do, and no complaint.
+        lock.withLock { (inUse, secondUnmounted) = ([], true) }
+        XCTAssertTrue(wait { point(100) == nil })
+        _ = try ask(.unmount, "a", volume: 100)
+        XCTAssertTrue(settled())
+        XCTAssertNil(target("a")?.volumeProblem)
+
+        // Disconnecting waits for the volume.
+        _ = try ask(.mount, "a", volume: 100)
+        _ = try ask(.disconnect, "a")
+        XCTAssertTrue(wait { target("a")?.state == .disconnected })
+        XCTAssertEqual(lock.withLock { secondUnmounted }, false, "it was mounted before the disk went")
+        XCTAssertEqual(driver.disks, [])
+    }
+
+    func testAVolumeThatMacOSKnowsLaterIsListed() throws {
+        try list([("a", server())])
+        lock.withLock { (unmounted, unknownYet) = ([0], [0]) }
+        try start()
+        XCTAssertTrue(wait { target("a")?.state == .connected && driver.disks == [0] })
+        XCTAssertEqual(target("a")?.allVolumes, [])
+        lock.withLock { unknownYet = [] }  // nothing else changes in the disk
+        XCTAssertTrue(wait { target("a")?.allVolumes?.count == 1 })
+    }
+
+    func testTheSettingForTheLoginWinsOverHowItWasLeft() throws {
+        let port = try server()
+        try list([("a", port), ("b", port), ("c", port)])
+        var root = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: config)) as? [String: Any])
+        var entries = try XCTUnwrap(root["targets"] as? [[String: Any]])
+        entries[0]["connectsAtLogin"] = true
+        entries[1]["connectsAtLogin"] = false
+        root["targets"] = entries
+        try JSONSerialization.data(withJSONObject: root).write(to: config)
+        var record = Connections()
+        for (slot, name) in ["a", "b", "c"].enumerated() { record.move("iqn.test:\(name)/0", to: UInt64(slot)) }
+        record.targets["iqn.test:a/0"]?.wanted = false
+        record.targets["iqn.test:c/0"]?.wanted = false
+        try record.save(to: Connections.path(besides: config))
+        try start()
+        XCTAssertTrue(wait { target("a")?.state == .connected })
+        XCTAssertEqual(target("b")?.state, .disconnected)
+        XCTAssertEqual(target("c")?.state, .disconnected, "no setting: as it was left")
+        _ = try ask(.connect, "b")
+        XCTAssertTrue(wait { target("b")?.state == .connected }, "by hand it connects")
     }
 
     /// The daemon was killed: its disks are still there, perhaps mounted.

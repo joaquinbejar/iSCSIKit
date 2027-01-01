@@ -18,14 +18,17 @@ public struct NetworkPath: Codable, Equatable, Hashable, Sendable {
 /// The app compiles this file too.
 public enum Control {
     public struct Request: Codable, Equatable, Sendable {
-        public enum Command: String, Codable, Sendable { case status, connect, disconnect, stop }
+        public enum Command: String, Codable, Sendable { case status, connect, disconnect, stop, mount, unmount }
         public var command: Command
         /// `KnownDisks.key` of the target; nil means every one.
         public var target: String?
+        /// `Volume.id`, to mount or unmount only that one.
+        public var volume: UInt64?
 
-        public init(_ command: Command, target: String? = nil) {
+        public init(_ command: Command, target: String? = nil, volume: UInt64? = nil) {
             self.command = command
             self.target = target
+            self.volume = volume
         }
     }
 
@@ -34,6 +37,25 @@ public enum Control {
         /// It was connected and the daemon is logging in again.
         case reconnecting
         case disconnecting, failed
+    }
+
+    /// A volume of a connected disk, mounted or not.
+    public struct Volume: Codable, Equatable, Identifiable, Sendable {
+        /// Of the registry: never reused while the Mac is on, unlike disk4s1.
+        public var id: UInt64
+        public var name: String
+        /// As macOS calls it: apfs, hfs, ntfs, msdos, exfat…
+        public var format: String?
+        public var mountPoint: String?
+        /// Bytes. Nil when macOS does not say.
+        public var size: UInt64?
+        public var free: UInt64?
+
+        public init(id: UInt64, name: String, format: String? = nil, mountPoint: String? = nil,
+                    size: UInt64? = nil, free: UInt64? = nil) {
+            (self.id, self.name, self.format) = (id, name, format)
+            (self.mountPoint, self.size, self.free) = (mountPoint, size, free)
+        }
     }
 
     public struct Target: Codable, Equatable, Sendable {
@@ -45,6 +67,12 @@ public enum Control {
         /// BSD name, such as disk4.
         public var disk: String?
         public var volumes: [String] = []
+        /// The unmounted ones too. Nil: a daemon before 1.3.0.
+        public var allVolumes: [Volume]?
+        /// One of them is being mounted or unmounted.
+        public var changingVolume: UInt64?
+        /// Why the last one could not be.
+        public var volumeProblem: String?
         /// Nil while it is not connected.
         public var activity: Activity?
         /// Whether each path works, in the order of the list. Nil with only one.

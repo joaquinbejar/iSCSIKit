@@ -102,6 +102,13 @@ final class DaemonController: ObservableObject {
         Task { await send(request) }
     }
 
+    /// The others, and the connection, stay as they are.
+    func setMounted(_ mounted: Bool, _ volume: Control.Volume, of target: ISCSITarget) {
+        guard var request = request(mounted ? .mount : .unmount, target) else { return }
+        request.volume = volume.id
+        Task { await send(request) }
+    }
+
     /// The login agent's daemon stays, with nothing connected.
     func disconnectAll() {
         guard reply != nil else { process?.interrupt(); return }
@@ -274,6 +281,11 @@ final class DaemonController: ObservableObject {
         }
     }
 
+    /// One that macOS registered and the user never allowed.
+    func removePendingAgent() async {
+        if agentStatus == .requiresApproval { try? await agent.unregister() }
+    }
+
     /// What to put back after an update.
     struct Paused: Codable, Equatable {
         var atLogin = false
@@ -307,20 +319,24 @@ final class DaemonController: ObservableObject {
     /// False, with `problem` set, if it does not connect at login as before.
     @discardableResult func resume(_ paused: Paused) async -> Bool {
         isChangingMode = false
-        // Its daemon connects what was connected.
-        if paused.atLogin { return await changeMode(true) }
+        if paused.atLogin {
+            guard await changeMode(true) else { return false }
+            // Its daemon connects the ones for the login; the others were connected by hand.
+            reconnect(paused.connected, toAgent: true)
+            return true
+        }
         reconnect(paused.connected)
         return true
     }
 
-    private func reconnect(_ keys: [String]) {
+    private func reconnect(_ keys: [String], toAgent: Bool = false) {
         guard !keys.isEmpty else { return }
-        if reply == nil { start() }
+        if reply == nil, !toAgent { start() }
         Task {
             defer { starting = false }
             for key in keys {
                 for _ in 0..<40 {
-                    if await send(.init(.connect, target: key)) || process == nil { break }
+                    if await send(.init(.connect, target: key)) || process == nil && !toAgent { break }
                     try? await Task.sleep(for: .milliseconds(250))
                 }
             }

@@ -9,15 +9,20 @@ enum Main {
 }
 
 struct ISCSIKitApp: App {
+    @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
+    @StateObject private var presence = Presence.shared
     @StateObject private var extensionManager = ExtensionManager()
     @StateObject private var store = TargetStore()
     @StateObject private var daemon = DaemonController()
     @StateObject private var updates = Updates()
     @StateObject private var installer = UpdateInstaller()
+    @StateObject private var link = CommandLink()
+    @StateObject private var removal = Removal()
 
     var body: some Scene {
         Window(Text(verbatim: "iSCSIKit"), id: "main") {
             ContentView(store: store, daemon: daemon, updates: updates)
+                .environmentObject(link)
                 .environmentObject(extensionManager)
                 .environmentObject(installer)
                 .task { await installer.finish(daemon: daemon, driver: extensionManager) }
@@ -36,8 +41,15 @@ struct ISCSIKitApp: App {
         .defaultSize(width: 640, height: 380)
         .restorationBehavior(.disabled)
         .commandsRemoved()
+        MenuBarExtra(isInserted: presence.inMenuBar) {
+            DiskMenu(store: store, daemon: daemon, extensionManager: extensionManager)
+        } label: {
+            Label { Text(verbatim: "iSCSIKit") } icon: { Image(systemName: "externaldrive.connected.to.line.below") }
+        }
         Settings {
-            SettingsView(daemon: daemon, updates: updates)
+            SettingsView(daemon: daemon, updates: updates, removal: removal,
+                         removalSteps: Removal.steps(daemon, extensionManager, link, store))
+                .environmentObject(link)
                 .environmentObject(extensionManager)
                 .environmentObject(installer)
         }

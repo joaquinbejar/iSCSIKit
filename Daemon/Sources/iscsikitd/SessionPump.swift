@@ -80,6 +80,9 @@ final class SessionPump: @unchecked Sendable {
         var failures = 0
         var nextTry: UInt64 = 0
         var slot: UInt64?
+        /// The volume being mounted or unmounted.
+        var changing: UInt64?
+        var volumeProblem: String?
     }
 
     // Everything here is under `lock`, never held while waiting for anything.
@@ -91,6 +94,9 @@ final class SessionPump: @unchecked Sendable {
     private var operations = 0                  // connecting or disconnecting now
     private var stopping = false
     private var stopProblem: String?
+    /// What macOS says of each volume. Asked again after a few seconds: it may
+    /// know one later than its disk, and a locked one changes nothing else.
+    private var described: [UInt64: (media: [VolumeShutdown.Media], volumes: [Control.Volume], at: TimeInterval)] = [:]
 
     /// Connecting and disconnecting block for a while: each on its own thread.
     private let workQueue = DispatchQueue(label: "com.taunais.iscsikit.work", attributes: .concurrent)
@@ -110,6 +116,8 @@ final class SessionPump: @unchecked Sendable {
     struct Disks {
         var snapshot: (_ targets: Set<UInt64>) throws -> [VolumeShutdown.Media] = MountedDisk.snapshot
         var prepare: (_ targets: Set<UInt64>, _ unreachable: (Set<UInt64>) -> String?) -> String? = MountedDisk.prepare
+        var volumes: (_ media: [VolumeShutdown.Media]) -> [Control.Volume] = MountedDisk.volumes
+        var change: (_ volume: VolumeShutdown.Media, _ mount: Bool) -> String? = MountedDisk.change
     }
     /// Milliseconds: an outage that macOS may not survive, and the time that the
     /// volumes have to come back by themselves.
@@ -206,7 +214,10 @@ final class SessionPump: @unchecked Sendable {
             }
         }
         if !idle {
-            for key in order where lock.withLock({ connections.wants(key) }) { connect(key) }
+            // Disks of an earlier daemon go on whatever this says: see takeOverDisks.
+            for key in order where lock.withLock({ links[key]?.entry.connectsAtLogin ?? connections.wants(key) }) {
+                connect(key)
+            }
         }
         every(1000, on: workQueue) { [weak self] in self?.retryFailed() }
         every(1000, on: outageQueue) { [weak self] in self?.bringBackVolumes() }
@@ -404,6 +415,12 @@ final class SessionPump: @unchecked Sendable {
         switch request.command {
         case .status: break
         case .stop: stopQueue.async { [self] in shutDown() }
+        case .mount, .unmount:
+            if let key = request.target, let volume = request.volume {
+                change(volume, of: key, mount: request.command == .mount)
+            } else {
+                error = "unknown request"
+            }
         case .connect, .disconnect:
             do {
                 let order = try request.command == .connect ? refreshLinks() : lock.withLock { links.keys.sorted() }
@@ -424,6 +441,7 @@ final class SessionPump: @unchecked Sendable {
 
     private func status(error: String?) -> Control.Reply {
         let media = (try? disks.snapshot(Set(slotsInUse()))) ?? []
+        let volumes = describe(media)
         return lock.withLock {
             let targets = links.keys.sorted().map { key -> Control.Target in
                 let link = links[key]!
@@ -434,6 +452,9 @@ final class SessionPump: @unchecked Sendable {
                 let mine = media.filter { $0.target == slot }
                 target.disk = mine.first?.disk
                 target.volumes = mine.compactMap(\.mountPoint)
+                target.allVolumes = volumes[slot] ?? []
+                target.changingVolume = link.changing
+                target.volumeProblem = link.volumeProblem
                 target.activity = session.activity
                 target.activity?.time = Self.microseconds()
                 if session.urls.count > 1 { target.paths = session.urls.indices.map(session.working.contains) }
@@ -441,6 +462,68 @@ final class SessionPump: @unchecked Sendable {
             }
             return Control.Reply(targets: targets, error: error ?? stopProblem)
         }
+    }
+
+    // MARK: - Volumes
+
+    private func describe(_ media: [VolumeShutdown.Media]) -> [UInt64: [Control.Volume]] {
+        let space = media.contains { $0.mountPoint != nil } ? MountedDisk.space() : [:]
+        let old = lock.withLock { described }
+        let now = ProcessInfo.processInfo.systemUptime
+        var new = old.filter { _ in false }
+        for (slot, mine) in Dictionary(grouping: media, by: \.target) {
+            if let known = old[slot], known.media == mine, now - known.at < 5 {
+                new[slot] = known
+            } else {
+                new[slot] = (mine, disks.volumes(mine), now)
+            }
+        }
+        lock.withLock { described = new }
+        return new.mapValues { entry in
+            entry.volumes.map { volume in
+                guard let bytes = volume.mountPoint.flatMap({ space[$0] }) else { return volume }
+                var volume = volume
+                (volume.size, volume.free) = (bytes.size, bytes.free)
+                return volume
+            }
+        }
+    }
+
+    /// The disk stays connected, and its other volumes as they are.
+    private func change(_ volume: UInt64, of key: String, mount: Bool) {
+        let slot: UInt64? = lock.withLock {
+            guard !stopping, let link = links[key], link.state == .connected, link.changing == nil,
+                  let slot = link.slot, sessions[slot] != nil else { return nil }
+            operations += 1
+            links[key]!.changing = volume
+            links[key]!.volumeProblem = nil
+            return slot
+        }
+        guard let slot else { return }
+        workQueue.async { [self] in
+            let problem = change(volume, in: slot, mount: mount)
+            if let problem { logError("\(key): a volume was not \(mount ? "mounted" : "unmounted"): \(problem)") }
+            lock.withLock {
+                links[key]?.changing = nil
+                links[key]?.volumeProblem = problem
+                described[slot] = nil
+                operations -= 1
+            }
+        }
+    }
+
+    private func change(_ volume: UInt64, in slot: UInt64, mount: Bool) -> String? {
+        // macOS would finish it when the target comes back, long after.
+        if let reason = silentTarget([slot]) { return Self.plain(reason) }
+        // By its identity: the name disk4s1 may be another disk's by now.
+        guard let media = try? disks.snapshot([slot]), let found = media.first(where: { $0.id == volume }) else {
+            return "That volume is no longer there."
+        }
+        guard (found.mountPoint == nil) == mount else { return nil }
+        guard let reason = disks.change(found, mount) else { return nil }
+        logError(reason)
+        return mount ? "macOS could not mount the volume. If it is encrypted, unlock it in Disk Utility."
+            : "A file or program is using the volume. Close it and try again."
     }
 
     // MARK: - Connecting and disconnecting one target
@@ -581,6 +664,10 @@ final class SessionPump: @unchecked Sendable {
     /// Nil once the disk is gone. The other targets go on meanwhile.
     private func close(_ link: Link) -> String? {
         guard let slot = link.slot, let session = lock.withLock({ sessions[slot] }) else { return nil }
+        // No new one starts: the target is not connected any more.
+        guard waitUntil(seconds: 90, { self.lock.withLock { !self.links.values.contains { $0.slot == slot && $0.changing != nil } } }) else {
+            return "macOS is still working with the disk. Try again."
+        }
         if let reason = disks.prepare([slot], silentTarget) { return Self.plain(reason) }
         // With the volumes unmounted only the kernel's polling is left. A login
         // in progress ends by its own time limits.
@@ -852,6 +939,10 @@ final class SessionPump: @unchecked Sendable {
                          + (result.sense.isEmpty ? "" : " sense=\(result.sense.map { String(format: "%02x", $0) }.joined())"))
             response.status = result.status
             dataIn = result.dataIn
+            if [0x1A, 0x5A].contains(command.cdb.first), result.status == 0,
+               lock.withLock({ sessions[command.targetID]?.allowWrites == false }) {
+                dataIn = ReadOnlyPolicy.markingProtected(dataIn, to: command.cdb)
+            }
             response.bytesTransferred = command.direction == .write
                 ? Self.written(command, result) : UInt64(dataIn.count)
             withUnsafeMutableBytes(of: &response.sense) { buffer in

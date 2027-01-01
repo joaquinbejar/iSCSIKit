@@ -1,6 +1,26 @@
 {
   "sourceLanguage": "en",
   "strings": {
+    "%@ (the one open now)": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ (la que está abierta)"
+          }
+        }
+      }
+    },
+    "%@ free of %@": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@ libres de %2$@"
+          }
+        }
+      }
+    },
     "%@ of %@ connected": {
       "localizations": {
         "es": {
@@ -27,6 +47,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "%1$@ de %2$@ conectados, 1 necesita atención"
+          }
+        }
+      }
+    },
+    "%@ runs another copy: %@": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@ ejecuta otra copia: %2$@"
           }
         }
       }
@@ -61,26 +91,6 @@
         }
       }
     },
-    "1. Install the driver": {
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "1. Instala el controlador"
-          }
-        }
-      }
-    },
-    "2. Add a disk": {
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "2. Añade un disco"
-          }
-        }
-      }
-    },
     "A disk or a program is still using the driver.": {
       "localizations": {
         "es": {
@@ -98,6 +108,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "Un archivo o programa está usando el disco. Ciérralo y vuelve a intentarlo."
+          }
+        }
+      }
+    },
+    "A file or program is using the volume. Close it and try again.": {
+      "extractionState": "manual",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Un archivo o programa está usando el volumen. Ciérralo e inténtalo de nuevo."
           }
         }
       }
@@ -243,12 +264,32 @@
         }
       }
     },
+    "Allow iSCSIKit in System Settings so that it can connect at login.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Permite iSCSIKit en Ajustes del Sistema para que pueda conectar al iniciar sesión."
+          }
+        }
+      }
+    },
     "Allow iSCSIKit in System Settings › Login Items…": {
       "localizations": {
         "es": {
           "stringUnit": {
             "state": "translated",
             "value": "Permitir iSCSIKit en Ajustes del Sistema › Ítems de inicio…"
+          }
+        }
+      }
+    },
+    "Allow it in System Settings › General › Login Items & Extensions, and come back here.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Permítelo en Ajustes del Sistema › General › Ítems de inicio y extensiones, y vuelve aquí."
           }
         }
       }
@@ -273,6 +314,16 @@
         }
       }
     },
+    "Also delete the list of disks and their passwords": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Borrar también la lista de discos y sus contraseñas"
+          }
+        }
+      }
+    },
     "Approve the driver": {
       "localizations": {
         "es": {
@@ -289,6 +340,26 @@
           "stringUnit": {
             "state": "translated",
             "value": "Aprueba el controlador en Ajustes del Sistema › General › Ítems de inicio y extensiones"
+          }
+        }
+      }
+    },
+    "As you left it": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Como lo dejaste"
+          }
+        }
+      }
+    },
+    "At another address it can be another disk, so it will be read only. Check that it is the one you expect before you allow writing.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "En otra dirección puede ser otro disco, así que será de solo lectura. Comprueba que es el que esperas antes de permitir la escritura."
           }
         }
       }
@@ -359,6 +430,26 @@
           "stringUnit": {
             "state": "translated",
             "value": "Cancelar"
+          }
+        }
+      }
+    },
+    "Change…": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cambiar…"
+          }
+        }
+      }
+    },
+    "Check the Installation…": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Comprobar la instalación…"
           }
         }
       }
@@ -513,6 +604,16 @@
         }
       }
     },
+    "Deleting the list of disks…": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Borrando la lista de discos…"
+          }
+        }
+      }
+    },
     "Different disk or size than before": {
       "localizations": {
         "es": {
@@ -569,6 +670,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Desconecta el disco para cambiar su red."
+          }
+        }
+      }
+    },
+    "Disconnect the disk to change more than its name.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Desconecta el disco para cambiar algo más que su nombre."
           }
         }
       }
@@ -643,6 +754,26 @@
         }
       }
     },
+    "Do not connect": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No conectar"
+          }
+        }
+      }
+    },
+    "Done": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hecho"
+          }
+        }
+      }
+    },
     "Downloading it…": {
       "localizations": {
         "es": {
@@ -703,6 +834,46 @@
         }
       }
     },
+    "Edit %@": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Editar %@"
+          }
+        }
+      }
+    },
+    "Edit…": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Editar…"
+          }
+        }
+      }
+    },
+    "Enter the passwords again. Without a user, the disk connects without a password.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Escribe de nuevo las contraseñas. Sin usuario, el disco se conecta sin contraseña."
+          }
+        }
+      }
+    },
+    "Enter the user and password again: the address is another one.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Escribe de nuevo el usuario y la contraseña: la dirección es otra."
+          }
+        }
+      }
+    },
     "Find Targets": {
       "localizations": {
         "es": {
@@ -723,6 +894,16 @@
         }
       }
     },
+    "Homebrew installed “iscsikitd” at %@.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Homebrew instaló «iscsikitd» en %@."
+          }
+        }
+      }
+    },
     "In Finder: %@": {
       "localizations": {
         "es": {
@@ -739,6 +920,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "En Ajustes del Sistema › General › Ítems de inicio y extensiones. Hasta entonces los discos no se pueden conectar."
+          }
+        }
+      }
+    },
+    "Install": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Instalar"
           }
         }
       }
@@ -773,12 +964,32 @@
         }
       }
     },
+    "Installation": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Instalación"
+          }
+        }
+      }
+    },
     "Installing the driver…": {
       "localizations": {
         "es": {
           "stringUnit": {
             "state": "translated",
             "value": "Instalando el controlador…"
+          }
+        }
+      }
+    },
+    "Installs “iscsikitd” at %@. macOS may ask for an administrator password.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Instala «iscsikitd» en %@. macOS puede pedir una contraseña de administrador."
           }
         }
       }
@@ -803,6 +1014,26 @@
         }
       }
     },
+    "It disconnects the disks, and removes the login item, the Terminal command and the driver. The data on the NAS is not touched. Close the files that you have open on the disks first.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Desconecta los discos y elimina el ítem de inicio, el comando de Terminal y el controlador. Los datos del NAS no se tocan. Cierra antes los archivos que tengas abiertos en los discos."
+          }
+        }
+      }
+    },
+    "It does not change the connection you have now.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No cambia la conexión que tienes ahora."
+          }
+        }
+      }
+    },
     "It has the same size as before, %@, but it does not identify itself as the same disk.": {
       "localizations": {
         "es": {
@@ -819,6 +1050,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Se añade como solo lectura. Puedes permitir la escritura después, en sus detalles."
+          }
+        }
+      }
+    },
+    "It is missing. Download iSCSIKit again.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Falta. Vuelve a descargar iSCSIKit."
           }
         }
       }
@@ -843,12 +1084,32 @@
         }
       }
     },
-    "It stays disconnected until you connect it again, also after a restart.": {
+    "It needs “Connect at login”, below the list of disks.": {
       "localizations": {
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Sigue desconectado hasta que lo conectes de nuevo, también tras reiniciar."
+            "value": "Necesita «Conectar al iniciar sesión», debajo de la lista de discos."
+          }
+        }
+      }
+    },
+    "It starts when you connect a disk. To start it when you log in, turn on “Connect at login” below the list of disks.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Se inicia al conectar un disco. Para que se inicie con tu sesión, activa «Conectar al iniciar sesión» debajo de la lista de discos."
+          }
+        }
+      }
+    },
+    "It starts when you log in.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Se inicia al iniciar sesión."
           }
         }
       }
@@ -881,6 +1142,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Iniciar sesión"
+          }
+        }
+      }
+    },
+    "Login (CHAP)": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Acceso (CHAP)"
           }
         }
       }
@@ -931,6 +1202,36 @@
           "stringUnit": {
             "state": "translated",
             "value": "Más opciones de %@"
+          }
+        }
+      }
+    },
+    "Mount": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Montar"
+          }
+        }
+      }
+    },
+    "Mount %@": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Montar %@"
+          }
+        }
+      }
+    },
+    "Move iSCSIKit to the Applications folder and open it from there. macOS does not install the driver from another place.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mueve iSCSIKit a la carpeta Aplicaciones y ábrelo desde allí. macOS no instala el controlador desde otro lugar."
           }
         }
       }
@@ -1016,12 +1317,42 @@
         }
       }
     },
+    "None": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ninguno"
+          }
+        }
+      }
+    },
     "Not connected. Trying again…": {
       "localizations": {
         "es": {
           "stringUnit": {
             "state": "translated",
             "value": "Sin conexión. Reintentando…"
+          }
+        }
+      }
+    },
+    "Not mounted": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sin montar"
+          }
+        }
+      }
+    },
+    "Now move the app to the Trash. If you installed it with Homebrew, run “brew uninstall iscsikit” instead.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ahora mueve la app a la Papelera. Si la instalaste con Homebrew, ejecuta «brew uninstall iscsikit» en su lugar."
           }
         }
       }
@@ -1066,6 +1397,16 @@
         }
       }
     },
+    "Open iSCSIKit": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Abrir iSCSIKit"
+          }
+        }
+      }
+    },
     "Open in a Window": {
       "localizations": {
         "es": {
@@ -1082,6 +1423,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Contraseña"
+          }
+        }
+      }
+    },
+    "Quit iSCSIKit": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Salir de iSCSIKit"
           }
         }
       }
@@ -1176,6 +1527,26 @@
         }
       }
     },
+    "Remove iSCSIKit from this Mac": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Eliminar iSCSIKit de este Mac"
+          }
+        }
+      }
+    },
+    "Remove iSCSIKit…": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Eliminar iSCSIKit…"
+          }
+        }
+      }
+    },
     "Remove the path %@": {
       "localizations": {
         "es": {
@@ -1192,6 +1563,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Eliminar…"
+          }
+        }
+      }
+    },
+    "Removing the driver…": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Eliminando el controlador…"
           }
         }
       }
@@ -1216,12 +1597,32 @@
         }
       }
     },
+    "Restart the Mac to finish removing it. Then you can install it again.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reinicia el Mac para terminar de eliminarlo. Después podrás instalarlo de nuevo."
+          }
+        }
+      }
+    },
     "Restart the connections?": {
       "localizations": {
         "es": {
           "stringUnit": {
             "state": "translated",
             "value": "¿Reiniciar las conexiones?"
+          }
+        }
+      }
+    },
+    "Save": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Guardar"
           }
         }
       }
@@ -1262,6 +1663,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Configurar iSCSIKit"
+          }
+        }
+      }
+    },
+    "Settings…": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ajustes…"
           }
         }
       }
@@ -1316,6 +1727,36 @@
         }
       }
     },
+    "Show in the Dock": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mostrar en el Dock"
+          }
+        }
+      }
+    },
+    "Show in the menu bar": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mostrar en la barra de menús"
+          }
+        }
+      }
+    },
+    "Show the App in Finder": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mostrar la app en el Finder"
+          }
+        }
+      }
+    },
     "Since it was connected": {
       "localizations": {
         "es": {
@@ -1342,6 +1783,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Dejar de reintentar"
+          }
+        }
+      }
+    },
+    "Target": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Target"
           }
         }
       }
@@ -1386,6 +1837,17 @@
         }
       }
     },
+    "That volume is no longer there.": {
+      "extractionState": "manual",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ese volumen ya no está."
+          }
+        }
+      }
+    },
     "The LUN at this address was replaced or resized since iSCSIKit first saw it. Accept it only if you made that change. Then connect again to write to it.": {
       "localizations": {
         "es": {
@@ -1417,6 +1879,26 @@
         }
       }
     },
+    "The Terminal command (optional)": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El comando de Terminal (opcional)"
+          }
+        }
+      }
+    },
+    "The Terminal command was not removed, so nothing else was.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se ha eliminado el comando de Terminal, así que tampoco lo demás."
+          }
+        }
+      }
+    },
     "The address of %@ is not valid.": {
       "localizations": {
         "es": {
@@ -1427,12 +1909,42 @@
         }
       }
     },
+    "The address, the target or the LUN is not valid.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La dirección, el target o el LUN no es válido."
+          }
+        }
+      }
+    },
+    "The app": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La app"
+          }
+        }
+      }
+    },
     "The app could not be replaced: %@": {
       "localizations": {
         "es": {
           "stringUnit": {
             "state": "translated",
             "value": "No se ha podido reemplazar la app: %@"
+          }
+        }
+      }
+    },
+    "The background process": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El proceso en segundo plano"
           }
         }
       }
@@ -1453,6 +1965,26 @@
           "stringUnit": {
             "state": "translated",
             "value": "El proceso en segundo plano se ha detenido"
+          }
+        }
+      }
+    },
+    "The changes were not saved. %@": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se han guardado los cambios. %@"
+          }
+        }
+      }
+    },
+    "The command could not be changed. %@": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se ha podido cambiar el comando. %@"
           }
         }
       }
@@ -1508,6 +2040,16 @@
         }
       }
     },
+    "The driver": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El controlador"
+          }
+        }
+      }
+    },
     "The driver could not be changed": {
       "localizations": {
         "es": {
@@ -1524,6 +2066,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "No se ha podido averiguar la última versión. Comprueba la conexión a Internet."
+          }
+        }
+      }
+    },
+    "The menu bar lets you connect and disconnect disks with the window closed. Without it, the app stays in the Dock.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La barra de menús permite conectar y desconectar discos con la ventana cerrada. Sin ella, la app se queda en el Dock."
           }
         }
       }
@@ -1683,12 +2235,53 @@
         }
       }
     },
+    "Then add a LUN of your NAS to use it as a disk of this Mac.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Después añade un LUN de tu NAS para usarlo como un disco de este Mac."
+          }
+        }
+      }
+    },
+    "There are more copies of iSCSIKit on this Mac. Keep only one, so that macOS does not open another version.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hay más copias de iSCSIKit en este Mac. Conserva solo una, para que macOS no abra otra versión."
+          }
+        }
+      }
+    },
+    "There is another file at %@, and it is not replaced.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hay otro archivo en %@, y no se sustituye."
+          }
+        }
+      }
+    },
     "This LUN is already in your list.": {
       "localizations": {
         "es": {
           "stringUnit": {
             "state": "translated",
             "value": "Este LUN ya está en tu lista."
+          }
+        }
+      }
+    },
+    "This Mac cannot reach the target. Check its address and the network, and that iSCSIKit is on in System Settings > Privacy & Security > Local Network.": {
+      "extractionState": "manual",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Este Mac no llega al target. Comprueba su dirección y la red, y que iSCSIKit está activado en Ajustes del Sistema > Privacidad y seguridad > Red local."
           }
         }
       }
@@ -1773,12 +2366,42 @@
         }
       }
     },
+    "Unmount": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Desmontar"
+          }
+        }
+      }
+    },
+    "Unmount %@": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Desmontar %@"
+          }
+        }
+      }
+    },
     "Updates": {
       "localizations": {
         "es": {
           "stringUnit": {
             "state": "translated",
             "value": "Actualizaciones"
+          }
+        }
+      }
+    },
+    "Use This Copy": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Usar esta copia"
           }
         }
       }
@@ -1833,6 +2456,16 @@
         }
       }
     },
+    "Volumes": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Volúmenes"
+          }
+        }
+      }
+    },
     "What was downloaded does not have the signature of iSCSIKit. It was not installed.": {
       "localizations": {
         "es": {
@@ -1849,6 +2482,26 @@
           "stringUnit": {
             "state": "translated",
             "value": "Lo que se ha descargado no es la versión %@."
+          }
+        }
+      }
+    },
+    "When you log in": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Al iniciar sesión"
+          }
+        }
+      }
+    },
+    "Where it appears": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dónde aparece"
           }
         }
       }
@@ -1893,12 +2546,12 @@
         }
       }
     },
-    "Your targets connect when you log in, without opening the app. The ones you disconnect stay disconnected.": {
+    "Your disks connect when you log in, without opening the app. Each one can have its own setting in its details.": {
       "localizations": {
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Tus targets se conectan al iniciar sesión, sin abrir la app. Los que desconectes siguen desconectados."
+            "value": "Tus discos se conectan al iniciar sesión, sin abrir la app. Cada uno puede tener su propio ajuste en sus detalles."
           }
         }
       }
@@ -1909,6 +2562,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "iSCSIKit desconecta los discos, reemplaza la app y la vuelve a abrir. Después los conecta de nuevo. Antes, cierra los archivos que tengas abiertos en ellos."
+          }
+        }
+      }
+    },
+    "iSCSIKit is no longer set up on this Mac.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "iSCSIKit ya no está instalado en este Mac."
           }
         }
       }
@@ -1929,6 +2592,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "macOS te pide que lo apruebes en Ajustes del Sistema."
+          }
+        }
+      }
+    },
+    "macOS could not mount the volume. If it is encrypted, unlock it in Disk Utility.": {
+      "extractionState": "manual",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "macOS no ha podido montar el volumen. Si está cifrado, desbloquéalo en Utilidad de Discos."
           }
         }
       }
@@ -1961,6 +2635,26 @@
           "stringUnit": {
             "state": "translated",
             "value": "macOS lo descarga en el próximo reinicio; hasta entonces sigue en Ajustes del Sistema."
+          }
+        }
+      }
+    },
+    "macOS unloads the driver at the next restart.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "macOS descarga el controlador en el próximo reinicio."
+          }
+        }
+      }
+    },
+    "“iscsikitd” is at %@.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "«iscsikitd» está en %@."
           }
         }
       }

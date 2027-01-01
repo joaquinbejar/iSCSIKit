@@ -5,15 +5,26 @@ enum Confirmation {
     case allowWriting(ISCSITarget), accept(ISCSITarget), remove(ISCSITarget), restart
 }
 
+/// A disk, or a volume of it.
+enum RowID: Hashable {
+    case disk(UUID), volume(UUID, UInt64)
+
+    var disk: UUID {
+        switch self { case .disk(let id), .volume(let id, _): id }
+    }
+}
+
 struct ContentView: View {
     @EnvironmentObject private var extensionManager: ExtensionManager
     @EnvironmentObject private var installer: UpdateInstaller
+    @EnvironmentObject private var link: CommandLink
     @Environment(\.openWindow) private var openWindow
     @ObservedObject var store: TargetStore
     @ObservedObject var daemon: DaemonController
     @ObservedObject var updates: Updates
 
-    @State private var selection: UUID?
+    @State private var selection: RowID?
+    @State private var folded: [UUID: Bool] = [:]
     @State private var showsDetails: Bool
     @State private var adding = false
     @State private var escape: Any?
@@ -22,7 +33,7 @@ struct ContentView: View {
 
     init(store: TargetStore, daemon: DaemonController, updates: Updates, details: UUID? = nil) {
         (self.store, self.daemon, self.updates) = (store, daemon, updates)
-        _selection = State(initialValue: details)
+        _selection = State(initialValue: details.map(RowID.disk))
         _showsDetails = State(initialValue: details != nil)
     }
 
@@ -63,7 +74,7 @@ struct ContentView: View {
             if store.targets.isEmpty {
                 empty.frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                List(store.targets, selection: $selection) { row($0) }
+                List(selection: $selection) { tree }
                     .listStyle(.inset)
                     .onGeometryChange(for: Bool.self) { $0.size.width >= 700 } action: { isWide = $0 }
             }
@@ -87,7 +98,7 @@ struct ContentView: View {
         }
         .inspector(isPresented: Binding(get: { showsPanel }, set: { showsDetails = $0 })) {
             Group {
-                if let target = store.targets.first(where: { $0.id == selection }) {
+                if let target = store.targets.first(where: { $0.id == selection?.disk }) {
                     DiskDetails(target: target, store: store, daemon: daemon) { confirmation = $0 }
                         .id(target.id)
                 } else {
@@ -103,7 +114,7 @@ struct ContentView: View {
     private var showsPanel: Bool { showsDetails && !store.targets.isEmpty }
 
     private func showDetails(_ target: ISCSITarget? = nil) {
-        if let target { selection = target.id } else if store.targets.count == 1 { selection = store.targets[0].id }
+        if let target = target ?? (store.targets.count == 1 ? store.targets[0] : nil) { selection = .disk(target.id) }
         showsDetails = true
     }
 
@@ -170,7 +181,7 @@ struct ContentView: View {
     // MARK: - Notices
 
     /// With nothing set up, the steps say it instead.
-    private var needsSetup: Bool { store.targets.isEmpty && [.unknown, .removed].contains(extensionManager.status) }
+    private var needsSetup: Bool { store.targets.isEmpty && !isDriverActive }
 
     @ViewBuilder
     private var notices: some View {
@@ -256,19 +267,21 @@ struct ContentView: View {
     @ViewBuilder
     private var empty: some View {
         if needsSetup {
-            VStack(alignment: .leading, spacing: 16) {
-                Text("Set up iSCSIKit").font(.title3.bold())
-                step("1. Install the driver", daemon.usesDriver ? driverDetail
-                     : String(localized: "macOS asks you to approve it in System Settings.")) {
-                    installButton.buttonStyle(.borderedProminent)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    Text("Set up iSCSIKit").font(.title3.bold())
+                    SetupView(daemon: daemon, link: link)
+                    Divider()
+                    HStack {
+                        Text("Then add a LUN of your NAS to use it as a disk of this Mac.")
+                        Spacer()
+                        Button("Add Disk…") { adding = true }
+                    }
                 }
-                Divider()
-                step("2. Add a disk", String(localized: "Add a LUN of your NAS to use it as a disk of this Mac.")) {
-                    Button("Add Disk…") { adding = true }
-                }
+                .frame(maxWidth: 560)
+                .padding()
+                .frame(maxWidth: .infinity)
             }
-            .frame(maxWidth: 520)
-            .padding()
         } else {
             ContentUnavailableView {
                 Label("No Disks", systemImage: "externaldrive")
@@ -280,28 +293,54 @@ struct ContentView: View {
         }
     }
 
-    private func step(_ title: LocalizedStringKey, _ detail: String?, @ViewBuilder button: () -> some View) -> some View {
-        HStack(spacing: 16) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text(title).font(.headline)
-                if let detail { Text(detail).foregroundStyle(.secondary) }
-            }
-            .fixedSize(horizontal: false, vertical: true)
-            Spacer(minLength: 0)
-            button()
-        }
-    }
-
     // MARK: - Disks
 
-    /// Two LUNs of a target start with the same name: the address tells them apart.
-    private func title(_ target: ISCSITarget) -> String {
-        guard store.targets.contains(where: { $0.id != target.id && $0.name == target.name }) else { return target.name }
-        return "\(target.name) (\(target.displayAddress.replacingOccurrences(of: "iscsi://", with: "")))"
-    }
+    private func title(_ target: ISCSITarget) -> String { store.title(target) }
 
     private func summary(of target: ISCSITarget) -> DiskSummary {
         DiskSummary(daemon.status(of: target), isReplaced: store.isReplaced(target))
+    }
+
+    private var tree: some View {
+        ForEach(store.servers) { server in
+            Section {
+                ForEach(server.groups) { group in
+                    // One LUN and its target are the same thing to the user.
+                    if group.disks.count > 1 {
+                        Text(Probe.shortName(group.id))
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                            .help(group.id)
+                            .selectionDisabled()
+                            .listRowSeparator(.hidden)
+                    }
+                    ForEach(group.disks) { branch($0) }
+                }
+            } header: { Text(verbatim: server.id) }
+        }
+    }
+
+    @ViewBuilder
+    private func branch(_ target: ISCSITarget) -> some View {
+        let status = daemon.status(of: target)
+        if let volumes = status?.allVolumes, !volumes.isEmpty {
+            // With only one, its disk already says where it is.
+            let isOpen = Binding(get: { !(folded[target.id] ?? (volumes.count == 1)) }, set: { folded[target.id] = !$0 })
+            DisclosureGroup(isExpanded: isOpen) {
+                ForEach(volumes) { volume in
+                    VolumeRow(volume: volume, isBusy: status?.changingVolume != nil, canChange: status?.state == .connected) {
+                        daemon.setMounted($0, volume, of: target)
+                    }
+                    .tag(RowID.volume(target.id, volume.id))
+                }
+                if let problem = status?.volumeProblem {
+                    Message(.attention, DaemonController.localized(problem)).selectionDisabled()
+                }
+            } label: { row(target) }
+                .tag(RowID.disk(target.id))
+        } else {
+            row(target).tag(RowID.disk(target.id))
+        }
     }
 
     private func row(_ target: ISCSITarget) -> some View {
@@ -313,7 +352,7 @@ struct ContentView: View {
                        samples: status?.state == .connected && status?.activity != nil
                            ? daemon.history[status?.key ?? ""] ?? [] : nil,
                        showsChart: isWide) {
-            connectionButton(for: target)
+            ConnectionButton(target: target, name: title(target), daemon: daemon, isDriverActive: isDriverActive)
             menu(for: target, status)
         }
     }
@@ -340,23 +379,6 @@ struct ContentView: View {
         .accessibilityLabel("More options for \(title(target))")
     }
 
-    @ViewBuilder
-    private func connectionButton(for target: ISCSITarget) -> some View {
-        switch daemon.status(of: target)?.state ?? .disconnected {
-        case .disconnected:
-            Button("Connect") { daemon.connect(target) }
-                .disabled(daemon.isChangingMode || !isDriverActive)
-                .accessibilityLabel("Connect \(title(target))")
-        case .failed:
-            Button("Stop Trying") { daemon.disconnect(target) }
-        case let state:
-            Button("Disconnect") { daemon.disconnect(target) }
-                .disabled(state == .connecting || state == .disconnecting)
-                .help("It stays disconnected until you connect it again, also after a restart.")
-                .accessibilityLabel("Disconnect \(title(target))")
-        }
-    }
-
     // MARK: - Everything
 
     /// No row can end these: a daemon that does not answer, or a disk taken off the list.
@@ -381,7 +403,7 @@ struct ContentView: View {
                         .disabled(daemon.isChangingMode)
                     Text("Connect at login").accessibilityHidden(true)
                 }
-                .help("Your targets connect when you log in, without opening the app. The ones you disconnect stay disconnected.")
+                .help("Your disks connect when you log in, without opening the app. Each one can have its own setting in its details.")
                 if daemon.isChangingMode {
                     Text("Disconnecting the disks first…").font(.subheadline).foregroundStyle(.secondary)
                 } else if daemon.agentStatus == .requiresApproval {
@@ -412,4 +434,5 @@ struct ContentView: View {
                 daemon: DaemonController(config: path, preview: Control.Reply()), updates: Updates())
         .environmentObject(ExtensionManager())
         .environmentObject(UpdateInstaller())
+        .environmentObject(CommandLink())
 }

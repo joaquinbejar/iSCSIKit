@@ -98,6 +98,13 @@ MainActor.assumeIsolated {
     }
     activity.reconnections = 2
     reply.targets[0].activity = activity
+    reply.targets[0].allVolumes = [.init(id: 1, name: "Backup", format: "apfs", mountPoint: "/Volumes/Backup", size: 4_000_000_000_000, free: 1_200_000_000_000),
+                                   .init(id: 2, name: "Old projects", format: "hfs")]
+    reply.targets[0].volumeProblem = "A file or program is using the volume. Close it and try again."
+    reply.targets[4].allVolumes = [.init(id: 3, name: "Backup", format: "apfs", mountPoint: "/Volumes/Backup 1")]
+    precondition(VolumeRow.detail(reply.targets[4].allVolumes![0]) == "APFS", "no usage data")
+    _ = store.add(name: "Lab", url: "iscsi://10.0.0.7:3260/iqn.2026-01.com.example:scratch/1")
+    _ = store.add(name: "Raw", url: "iscsi://10.0.0.7:3260/iqn.2026-01.com.example:scratch/2")
     let daemon = DaemonController(config: path, daemonPath: helper, preview: reply, history: [busy: samples])
     let ext = ExtensionManager(); pump(0.5); ext.status = .activated
     let ud = UserDefaults(suiteName: suite + "u")!, updates = Updates(current: "0.7.0", defaults: ud) { Data(#"{"tag_name":"v0.10.0"}"#.utf8) }
@@ -112,16 +119,55 @@ MainActor.assumeIsolated {
         do { try UpdateInstaller.check(file, identifier: id); fatalError("accepted \(file.path)") } catch {}
     }
     for (address, ok) in [("nas", true), ("10.0.0.2:3260", true), ("[fe80::1%en0]:3260", true), ("a/b", false), ("me@nas", false), ("", false), ("nas:", false)] { precondition(NetworkPath.isValid(address) == ok, address) }
+    // The command, in a folder of ours and with nobody to ask for a password.
+    let files = FileManager.default, bin = dir.appendingPathComponent("bin/iscsikitd"), copy = "/Contents/Library/iSCSIKitDaemon.app/Contents/MacOS/iSCSIKitDaemon"
+    let mine = dir.path + "/with space's \"/iSCSIKit.app" + copy
+    final class Asked: @unchecked Sendable { var times = 0; var answer = CommandLink.Result.cancelled }
+    let asked = Asked()
+    let link = CommandLink(link: bin, daemon: mine, brewed: [dir.path + "/brew"]) { _, _ in asked.times += 1; return asked.answer }
+    @MainActor func wait(_ body: @escaping @MainActor () async -> Void) { var done = false; Task { await body(); done = true }; while !done { pump(0.05) } }
+    func target() -> String? { try? files.destinationOfSymbolicLink(atPath: bin.path) }
+    precondition(link.state == .missing && link.homebrew == nil)
+    wait { await link.install() }; precondition(asked.times == 1 && link.state == .missing && link.problem == nil, "cancelled: nothing changes")
+    asked.answer = .failed("no"); wait { await link.install() }; precondition(link.problem == "no")
+    try! files.createDirectory(at: bin.deletingLastPathComponent(), withIntermediateDirectories: true)
+    wait { await link.install() }; precondition(target() == mine && link.state == .installed && link.problem == nil, link.problem ?? "")
+    wait { await link.remove() }; precondition(target() == nil && link.state == .missing)
+    try! files.createSymbolicLink(atPath: bin.path, withDestinationPath: "/gone/iSCSIKit.app" + copy)
+    wait { await link.remove() }; precondition(target() == "/gone/iSCSIKit.app" + copy, "not ours to remove")
+    wait { await link.install() }; precondition(target() == mine, "a stale one is replaced")
+    try! files.removeItem(at: bin)
+    for make in [{ try! Data("x".utf8).write(to: bin) }, { try! files.createSymbolicLink(atPath: bin.path, withDestinationPath: "/usr/bin/true") }] {
+        make(); wait { await link.install() }; wait { await link.remove() }
+        precondition(link.state == .foreign && link.problem != nil && files.fileExists(atPath: bin.path)); try! files.removeItem(at: bin)
+    }
+    try! files.createSymbolicLink(atPath: dir.path + "/brew", withDestinationPath: mine); link.refresh(); precondition(link.homebrew != nil && link.problem == nil)
+    try! files.removeItem(atPath: dir.path + "/brew"); link.refresh(); precondition(asked.times == 2)
+    let here = dir.appendingPathComponent("iSCSIKit.app"), second = dir.appendingPathComponent("b/iSCSIKit.app"); try! files.createDirectory(at: second, withIntermediateDirectories: true)
+    precondition(AppCopies.others(than: here, found: [here, second, second, dir.appendingPathComponent("gone.app")]) == [second])
+    // Removing: the order, and where it stops.
+    var did: [String] = [], isBusy = true, driverEnds = ExtensionManager.Status.failed("driver")
+    let steps = Removal.Steps(pause: { did.append("pause"); return isBusy ? nil : .init() }, resume: { _ in did.append("resume") },
+                              removeLink: { did.append("link"); return true }, removeDriver: { did.append("driver"); return driverEnds },
+                              deleteData: { did.append("data"); return nil }, reason: { "busy" })
+    let removal = Removal()
+    wait { await removal.run(steps, deletesData: true) }; precondition(did == ["pause"] && removal.problem == "busy" && removal.phase == nil)
+    (did, isBusy) = ([], false)
+    wait { await removal.run(steps, deletesData: true) }; precondition(did == ["pause", "link", "driver", "resume"] && removal.problem == "driver" && removal.phase == nil, "\(did)")
+    (did, driverEnds) = ([], .removalPendingReboot)
+    wait { await removal.run(steps, deletesData: false) }; precondition(did == ["pause", "link", "driver"] && removal.phase == .done(needsRestart: true) && removal.problem == nil)
+    let all = Removal(); did = []
+    wait { await all.run(steps, deletesData: true) }; precondition(did == ["pause", "link", "driver", "data"])
     @MainActor func has(_ w: NSWindow, _ name: String, _ texts: String...) {
         for text in texts where !shows(w, text) { print("FAIL \(name) does not show \(text): \(windowText())"); Result.failures += 1 }
         shot(w, "\(lang)-\(name)")
     }
     @MainActor func main(_ store: TargetStore, _ daemon: DaemonController, _ updates: Updates, _ ext: ExtensionManager, _ look: NSAppearance.Name = .aqua,
                          _ size: NSSize = NSSize(width: 760, height: 520), details: UUID? = nil) -> NSWindow {
-        window(ContentView(store: store, daemon: daemon, updates: updates, details: details).environmentObject(ext).environmentObject(installer), look, size)
+        window(ContentView(store: store, daemon: daemon, updates: updates, details: details).environmentObject(ext).environmentObject(installer).environmentObject(link), look, size)
     }
     for (n, look) in [("light", NSAppearance.Name.aqua), ("dark", .darkAqua)] {
-        has(main(store, daemon, updates, ext, look, NSSize(width: 760, height: 720)), "main-\(n)", "46 MB/s", es ? "Dejar de reintentar" : "Stop Trying", es ? "Lectura y escritura" : "Read and write", "0.10.0")
+        has(main(store, daemon, updates, ext, look, NSSize(width: 760, height: 720)), "main-\(n)", "46 MB/s", es ? "Dejar de reintentar" : "Stop Trying", es ? "Lectura y escritura" : "Read and write", "0.10.0", "Old projects", es ? "Sin montar" : "Not mounted", "10.0.0.7")
         has(main(store, daemon, quiet, ext, look, NSSize(width: 1080, height: 900), details: store.targets[0].id), "details-\(n)", es ? "Desde que se conectó" : "Since it was connected")
         has(window(ActivityView(key: busy, store: store, daemon: daemon), look, NSSize(width: 640, height: 380)), "activity-\(n)", "46 MB/s")
     }
@@ -155,11 +201,30 @@ MainActor.assumeIsolated {
         has(main(store, off, quiet, ext2), "driver-\(name)", text)
     }
     ext2.status = .unknown
-    has(main(empty, off, quiet, ext2), "setup", es ? "2. Añade un disco" : "2. Add a disk")
+    has(main(empty, off, quiet, ext2), "setup", es ? "Después añade" : "Then add a LUN", es ? "Instalar controlador" : "Install Driver")
+    for (name, status, text) in [("approve", .needsApproval, es ? "vuelve aquí" : "come back here"), ("done", .activated, "iscsikitd")] as [(String, ExtensionManager.Status, String)] {
+        ext2.status = status
+        has(window(SetupView(daemon: off, link: link, copies: name == "done" ? [second] : [], isInApplications: name == "done").environmentObject(ext2).padding(20).frame(width: 560), .aqua, NSSize(width: 560, height: 460)), "setup-\(name)", text)
+    }
+    ext2.status = .unknown
+    has(window(RemovalView(removal: Removal(), steps: steps), .aqua, NSSize(width: 520, height: 240)), "removal", es ? "no se tocan" : "is not touched")
+    has(window(RemovalView(removal: removal, steps: steps), .aqua, NSSize(width: 520, height: 240)), "removal-done", es ? "próximo reinicio" : "next restart")
     has(main(empty, off, quiet, ext), "empty", es ? "Sin discos" : "No Disks")
     has(main(store, DaemonController(config: path, daemonPath: helper, preview: Control.Reply(error: "macOS is still working with the disk. Try again.")), quiet, ext), "problem", es ? "sigue trabajando" : "still working")
+    let pd = UserDefaults(suiteName: suite + "p")!, presence = Presence(defaults: pd)
+    precondition(presence.showsMenu && presence.showsDock)
+    presence.showsDock = false; precondition(!Presence(defaults: pd).showsDock)
+    presence.showsMenu = false; precondition(presence.showsDock && Presence(defaults: pd).showsDock, "never unreachable")
+    has(window(EditTargetView(target: store.targets[0], store: store, daemon: daemon), .aqua, NSSize(width: 520, height: 420)), "edit-connected", es ? "más que su nombre" : "more than its name")
+    let moving = window(EditTargetView(target: store.targets[1], store: store, daemon: daemon), .aqua, NSSize(width: 520, height: 420))
+    type(moving, fields(moving)[1], "other.example")
+    until("another address is read only") { shows(moving, es ? "será de solo lectura" : "will be read only") }
+    shot(moving, "\(lang)-edit-moved")
+    let menu = DiskMenu(store: store, daemon: daemon, extensionManager: ext)
+    precondition(menu.line(store.targets[4]) == (es ? "Scratch: Conectado" : "Scratch: Connected"), menu.line(store.targets[4]))
+    has(window(VStack(alignment: .leading) { menu }, .aqua, NSSize(width: 420, height: 420)), "menu", es ? "Salir de iSCSIKit" : "Quit iSCSIKit")
     for (n, u) in [("", updates), ("-offline", quiet)] {
-        shot(window(SettingsView(daemon: daemon, updates: u).environmentObject(ext).environmentObject(installer), .aqua, NSSize(width: 560, height: 620)), "\(lang)-settings\(n)")
+        shot(window(SettingsView(daemon: daemon, updates: u, removal: Removal(), removalSteps: steps).environmentObject(ext).environmentObject(installer).environmentObject(link), .aqua, NSSize(width: 560, height: 880)), "\(lang)-settings\(n)")
     }
     let size = NSSize(width: 520, height: 600)
     @MainActor func sheet() -> NSWindow { window(AddTargetView(store: empty, daemon: daemon), .aqua, size) }
@@ -195,6 +260,6 @@ MainActor.assumeIsolated {
     until("nobody there") { shows(e, es ? "no acepta la conexión" : "does not accept") }
     shot(e, "\(lang)-unreachable")
     d.removePersistentDomain(forName: suite); try? FileManager.default.removeItem(at: dir)
-    for x in ["e", "u", "q"] { UserDefaults(suiteName: suite + x)?.removePersistentDomain(forName: suite + x) }
+    for x in ["e", "u", "q", "p"] { UserDefaults(suiteName: suite + x)?.removePersistentDomain(forName: suite + x) }
     exit(Result.failures == 0 ? 0 : 1)
 }

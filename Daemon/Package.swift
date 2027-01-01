@@ -28,7 +28,7 @@ let package = Package(
         .executableTarget(
             name: "iscsikitd",
             dependencies: ["ISCSIKitCore", "CISCSIKitShared"],
-            linkerSettings: [.linkedFramework("IOKit")]
+            linkerSettings: [.linkedFramework("IOKit"), .linkedFramework("DiskArbitration")]
         ),
         .testTarget(
             name: "ISCSIKitCoreTests",

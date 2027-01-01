@@ -119,6 +119,15 @@ final class ReadOnlyPolicyTests: XCTestCase {
         }
     }
 
+    func testMacOSIsToldThatTheDiskIsReadOnly() {
+        let six = Data([0xFF, 0x17, 0x00, 0x10, 0x00]).dropFirst()  // a slice, as they arrive
+        XCTAssertEqual([UInt8](ReadOnlyPolicy.markingProtected(six, to: Data([0x1A]))), [0x17, 0x00, 0x90, 0x00])
+        let ten = Data([0x00, 0x1A, 0x00, 0x10, 0, 0, 0, 0])
+        XCTAssertEqual([UInt8](ReadOnlyPolicy.markingProtected(ten, to: Data([0x5A]))), [0x00, 0x1A, 0x00, 0x90, 0, 0, 0, 0])
+        XCTAssertEqual(ReadOnlyPolicy.markingProtected(ten, to: Data([0x28])), ten)
+        XCTAssertEqual(ReadOnlyPolicy.markingProtected(Data([3]), to: Data([0x1A])), Data([3]))
+    }
+
     func testWriteProtectedSense() {
         let s = ReadOnlyPolicy.writeProtectedSense()
         XCTAssertEqual(s[0], 0x70)   // fixed format

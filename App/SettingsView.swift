@@ -5,11 +5,36 @@ struct SettingsView: View {
     @EnvironmentObject private var installer: UpdateInstaller
     @ObservedObject var daemon: DaemonController
     @ObservedObject var updates: Updates
+    @ObservedObject var removal: Removal
+    let removalSteps: Removal.Steps
+    @EnvironmentObject private var link: CommandLink
+    @State private var showsSetup = false
+    @State private var removing = false
+    @ObservedObject var presence = Presence.shared
     @State private var collecting = false
     @State private var saveProblem: String?
 
     var body: some View {
         Form {
+            Section("Installation") {
+                HStack {
+                    Button("Check the Installation…") { showsSetup = true }
+                    Button("Remove iSCSIKit…", role: .destructive) { removing = true }
+                }
+                .sheet(isPresented: $showsSetup) {
+                    VStack(alignment: .leading, spacing: 20) {
+                        Text("Installation").font(.title3.bold())
+                        SetupView(daemon: daemon, link: link)
+                        HStack {
+                            Spacer()
+                            Button("Done") { showsSetup = false }.keyboardShortcut(.defaultAction)
+                        }
+                    }
+                    .padding(20)
+                    .frame(width: 560)
+                }
+                .sheet(isPresented: $removing) { RemovalView(removal: removal, steps: removalSteps) }
+            }
             Section("Driver") {
                 DriverStatusView()
                 HStack {
@@ -24,6 +49,14 @@ struct SettingsView: View {
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                 }
+            }
+            Section("Where it appears") {
+                Toggle("Show in the menu bar", isOn: $presence.showsMenu)
+                Toggle("Show in the Dock", isOn: $presence.showsDock)
+                    .disabled(!presence.showsMenu)
+                Text("The menu bar lets you connect and disconnect disks with the window closed. Without it, the app stays in the Dock.")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
             }
             Section("Updates") {
                 Toggle("Look for a new version once a day", isOn: $updates.isAutomatic)

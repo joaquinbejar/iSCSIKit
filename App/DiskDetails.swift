@@ -7,6 +7,7 @@ struct DiskDetails: View {
     @ObservedObject var daemon: DaemonController
     let ask: (Confirmation) -> Void
     @Environment(\.openWindow) private var openWindow
+    @State private var editing = false
 
     private var status: Control.Target? { daemon.status(of: target) }
     private var isReplaced: Bool { store.isReplaced(target) }
@@ -31,7 +32,10 @@ struct DiskDetails: View {
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                         .textSelection(.enabled)
+                    Button("Edit…") { editing = true }
                 }
+                .sheet(isPresented: $editing) { EditTargetView(target: target, store: store, daemon: daemon) }
+                login
                 NetworkPathsView(target: target, store: store, status: status, canEdit: canEdit)
                 Button("Remove…", role: .destructive) { ask(.remove(target)) }
                     .foregroundStyle(canEdit ? Color.statusError : .secondary)
@@ -56,7 +60,9 @@ struct DiskDetails: View {
         }
         if let problem { Text(problem) }
         if isConnected, let status {
-            if status.volumes.isEmpty {
+            if let volumes = status.allVolumes, !volumes.isEmpty {
+                self.volumes(volumes, status)
+            } else if status.volumes.isEmpty {
                 if let place = DiskSummary.place(status) { Text(place).foregroundStyle(.secondary) }
             } else {
                 finder(status.volumes)
@@ -75,6 +81,19 @@ struct DiskDetails: View {
             }
             Button("Accept This Disk…") { ask(.accept(target)) }.disabled(!canEdit)
         }
+    }
+
+    private func volumes(_ volumes: [Control.Volume], _ status: Control.Target) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Volumes").font(.headline)
+            ForEach(volumes) { volume in
+                VolumeRow(volume: volume, isBusy: status.changingVolume != nil, canChange: isConnected) {
+                    daemon.setMounted($0, volume, of: target)
+                }
+            }
+            if let problem = status.volumeProblem { Message(.attention, DaemonController.localized(problem)) }
+        }
+        .padding(.top, 4)
     }
 
     @ViewBuilder
@@ -103,6 +122,31 @@ struct DiskDetails: View {
         ActivityCharts(samples: daemon.history[status.key] ?? [])
         Divider()
         ActivityTotals(activity: activity)
+    }
+
+    // MARK: - Login
+
+    private var login: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("When you log in").font(.headline)
+            Picker("When you log in", selection: Binding(get: { target.connectsAtLogin },
+                                                         set: { store.setConnectsAtLogin($0, for: target) })) {
+                Text("As you left it").tag(Bool?.none)
+                Text("Connect").tag(Bool?.some(true))
+                Text("Do not connect").tag(Bool?.some(false))
+            }
+            .labelsHidden()
+            .fixedSize()
+            Group {
+                if daemon.agentStatus == .enabled {
+                    Text("It does not change the connection you have now.")
+                } else {
+                    Text("It needs “Connect at login”, below the list of disks.")
+                }
+            }
+            .font(.subheadline)
+            .foregroundStyle(.secondary)
+        }
     }
 
     // MARK: - Writing

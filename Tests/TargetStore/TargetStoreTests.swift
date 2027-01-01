@@ -25,6 +25,10 @@ struct TargetStoreTests {
         try secretsStayWhenTheKeychainFails()
         try addWriteAndRemove()
         try replacedDisk()
+        try edit()
+        try editThatFails()
+        try tree()
+        try deleteAll()
         print("TargetStore: ok")
     }
 
@@ -127,6 +131,86 @@ struct TargetStoreTests {
         precondition(plain["paths"] == nil && plain["interface"] == nil)
         store.remove(target)
         precondition(f.keychain.items.isEmpty && store.targets.isEmpty)
+    }
+
+    @MainActor static func edit() throws {
+        let f = Fixture(); defer { f.clean() }
+        try f.write([], config: #"{"targets": []}"#)
+        let store = f.store()
+        precondition(store.add(name: "n", url: "iscsi://host/iqn.test:n/0", username: "u", password: "first-pass"))
+        precondition(store.add(name: "other", url: "iscsi://host/iqn.test:o/0"))
+        let id = store.targets[0].id, url = store.targets[0].url
+        store.setAllowsWrites(true, for: store.targets[0])
+        store.setPaths([.init(address: "nas.local")], for: store.targets[0])
+        precondition(store.targets[0].connectsAtLogin == nil)
+        store.setConnectsAtLogin(false, for: store.targets[0])
+        try check((f.config()["targets"] as! [[String: Any]])[0]["connectsAtLogin"] as? Bool == false)
+
+        precondition(store.update(store.targets[0], name: "new", url: url, login: nil))
+        let again = f.store().targets[0]
+        precondition(again == store.targets[0] && again.name == "new" && again.id == id && again.paths?.count == 1)
+        precondition(again.allowWrites == true && again.connectsAtLogin == false)
+        precondition(f.keychain.items[id]?.password == "first-pass", "a rename keeps the password")
+
+        let before = store.targets
+        precondition(!store.update(before[0], name: "x", url: "iscsi://10.0.0.9/iqn.test:o/0", login: .init()), "listed")
+        precondition(!store.update(before[0], name: "x", url: "iscsi://evil/iqn.test:n/0", login: nil),
+                     "the saved password does not go to another address")
+        precondition(store.targets == before && store.problem != nil)
+
+        precondition(store.update(before[0], name: "new", url: "iscsi://host2/iqn.test:n/0",
+                                  login: .init(username: "v", password: "second-pass")))
+        precondition(store.targets[0].allowWrites == false && store.targets[0].username == "v" && store.problem == nil)
+        precondition(f.keychain.items[id] == TargetSecrets(password: "second-pass"))
+        try check(!f.text().contains("second-pass") && !f.text().contains("first-pass"))
+        precondition(store.update(store.targets[0], name: "new", url: store.targets[0].url, login: .init()))
+        precondition(f.keychain.items[id] == nil && store.targets[0].username == nil && store.targets[0].secretsInKeychain == nil)
+    }
+
+    @MainActor static func deleteAll() throws {
+        let f = Fixture(); defer { f.clean() }
+        try f.write([], config: #"{"targets": []}"#)
+        let store = f.store(), other = f.path.deletingLastPathComponent().appendingPathComponent("mine.txt")
+        precondition(store.add(name: "n", url: "iscsi://host/iqn.test:n/0", username: "u", password: "p"))
+        try KnownDisks().save(to: KnownDisks.path(besides: f.path))
+        try Data("x".utf8).write(to: other)
+        precondition(store.deleteEverything() == nil && store.targets.isEmpty && f.keychain.items.isEmpty)
+        try check(FileManager.default.contentsOfDirectory(atPath: other.deletingLastPathComponent().path) == ["mine.txt"])
+        precondition(f.store().targets.isEmpty)
+    }
+
+    @MainActor static func tree() throws {
+        let f = Fixture(); defer { f.clean() }
+        try f.write([], config: #"{"targets": []}"#)
+        let store = f.store()
+        for (name, url) in [("1", "nas:3260/iqn.test:a/0"), ("2", "other/iqn.test:z/0"), ("3", "NAS/iqn.test:a/1"), ("4", "nas/iqn.test:b/0")] {
+            precondition(store.add(name: name, url: "iscsi://" + url))
+        }
+        store.setPaths([.init(address: "10.0.0.2")], for: store.targets[0])
+        precondition(store.servers.map(\.id) == ["nas", "other"], "another path is not another server")
+        precondition(store.servers[0].groups.map(\.id) == ["iqn.test:a", "iqn.test:b"])
+        precondition(store.servers[0].groups.map { $0.disks.map(\.name) } == [["1", "3"], ["4"]])
+    }
+
+    @MainActor static func editThatFails() throws {
+        let f = Fixture(); defer { f.clean() }
+        try f.write([], config: #"{"targets": []}"#)
+        let store = f.store()
+        precondition(store.add(name: "n", url: "iscsi://host/iqn.test:n/0", username: "u", password: "first-pass"))
+        let before = store.targets, saved = try f.text()
+        func fails(_ line: UInt = #line) throws {
+            precondition(!store.update(before[0], name: "x", url: before[0].url, login: .init(username: "v", password: "p")), "line \(line)")
+            precondition(store.targets == before && store.problem != nil, "line \(line)")
+            try check(f.text() == saved)
+            precondition(f.keychain.items[before[0].id]?.password == "first-pass", "line \(line)")
+        }
+        f.keychain.fails = true
+        try fails()
+        f.keychain.fails = false
+        let dir = f.path.deletingLastPathComponent().path
+        try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: dir)
+        try fails()
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: dir)
     }
 
     @MainActor static func replacedDisk() throws {

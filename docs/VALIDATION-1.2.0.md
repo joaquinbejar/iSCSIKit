@@ -62,3 +62,17 @@ target en memoria se repitió con la versión publicada.
   dos iban por ella.
 - Synology y QNAP, y un corte de corriente de un NAS físico.
 - 72 horas seguidas.
+
+## Prueba larga: 23 horas, parada por un fallo del propio montaje
+
+Prevista para 72 horas con cinco discos, todos con dos rutas. Se paró a las 23:
+macOS dejó de permitir el acceso a la red local a un proceso auxiliar de la prueba
+(el que hacía de segunda ruta hacia el NAS físico) y la prueba agotó los 10 minutos
+que espera a que vuelva una ruta. El disco siguió funcionando por la otra.
+
+- 20.495 ficheros y 320 GiB escritos, 0 errores.
+- 34 cortes de red, 11 apagones de un NAS virtual y 5 reinicios del daemon.
+- Última relectura completa a las 20 horas, sin diferencias. Al final no hubo otra;
+  `diskutil verifyVolume` dio por buenos los cinco volúmenes.
+
+La prueba de 72 horas se repetirá con la 1.3.0.

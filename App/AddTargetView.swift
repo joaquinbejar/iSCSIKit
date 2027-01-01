@@ -210,8 +210,7 @@ struct AddTargetView: View {
     }
 
     private var isListed: Bool {
-        guard let url, let key = KnownDisks.key(url: url) else { return false }
-        return store.targets.contains { KnownDisks.key(url: $0.url) == key }
+        url.map { store.isListed($0) } ?? false
     }
 
     private var canLogIn: Bool { !user.isEmpty && !password.isEmpty && work == nil }

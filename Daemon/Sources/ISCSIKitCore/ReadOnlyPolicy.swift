@@ -77,6 +77,16 @@ public enum ReadOnlyPolicy {
         isAllowed(cdb: [UInt8](cdb))
     }
 
+    /// The reply to MODE SENSE says that the medium is write protected, so macOS
+    /// mounts its volumes read only. Otherwise it takes writes that are lost when
+    /// they are refused here.
+    public static func markingProtected(_ reply: Data, to cdb: Data) -> Data {
+        guard let byte = [0x1A: 2, 0x5A: 3][cdb.first ?? 0], reply.count > byte else { return reply }
+        var reply = reply
+        reply[reply.startIndex + byte] |= 0x80
+        return reply
+    }
+
     /// Fixed-format sense for DATA PROTECT / WRITE PROTECTED (key 0x07,
     /// ASC 0x27, ASCQ 0x00): what a write-protected medium returns.
     public static func writeProtectedSense() -> [UInt8] {
