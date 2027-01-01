@@ -206,7 +206,10 @@ final class SessionPump: @unchecked Sendable {
             }
         }
         if !idle {
-            for key in order where lock.withLock({ connections.wants(key) }) { connect(key) }
+            // Disks of an earlier daemon go on whatever this says: see takeOverDisks.
+            for key in order where lock.withLock({ links[key]?.entry.connectsAtLogin ?? connections.wants(key) }) {
+                connect(key)
+            }
         }
         every(1000, on: workQueue) { [weak self] in self?.retryFailed() }
         every(1000, on: outageQueue) { [weak self] in self?.bringBackVolumes() }

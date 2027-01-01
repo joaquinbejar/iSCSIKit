@@ -19,6 +19,8 @@ struct DaemonConfig: Codable {
         var secretsInKeychain: Bool?
         /// Overrides the file's own `allowWrites` for this target.
         var allowWrites: Bool?
+        /// Whether it connects when the daemon starts. Nil: as the user left it.
+        var connectsAtLogin: Bool?
         /// The interface of this Mac for the address in `url`.
         var interface: String?
         /// Other ways to the same LUN, used at the same time.

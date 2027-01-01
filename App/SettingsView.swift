@@ -5,6 +5,7 @@ struct SettingsView: View {
     @EnvironmentObject private var installer: UpdateInstaller
     @ObservedObject var daemon: DaemonController
     @ObservedObject var updates: Updates
+    @ObservedObject var presence = Presence.shared
     @State private var collecting = false
     @State private var saveProblem: String?
 
@@ -24,6 +25,14 @@ struct SettingsView: View {
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                 }
+            }
+            Section("Where it appears") {
+                Toggle("Show in the menu bar", isOn: $presence.showsMenu)
+                Toggle("Show in the Dock", isOn: $presence.showsDock)
+                    .disabled(!presence.showsMenu)
+                Text("The menu bar lets you connect and disconnect disks with the window closed. Without it, the app stays in the Dock.")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
             }
             Section("Updates") {
                 Toggle("Look for a new version once a day", isOn: $updates.isAutomatic)

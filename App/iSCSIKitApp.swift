@@ -9,6 +9,8 @@ enum Main {
 }
 
 struct ISCSIKitApp: App {
+    @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
+    @StateObject private var presence = Presence.shared
     @StateObject private var extensionManager = ExtensionManager()
     @StateObject private var store = TargetStore()
     @StateObject private var daemon = DaemonController()
@@ -36,6 +38,11 @@ struct ISCSIKitApp: App {
         .defaultSize(width: 640, height: 380)
         .restorationBehavior(.disabled)
         .commandsRemoved()
+        MenuBarExtra(isInserted: $presence.showsMenu) {
+            DiskMenu(store: store, daemon: daemon, extensionManager: extensionManager)
+        } label: {
+            Label { Text(verbatim: "iSCSIKit") } icon: { Image(systemName: "externaldrive.connected.to.line.below") }
+        }
         Settings {
             SettingsView(daemon: daemon, updates: updates)
                 .environmentObject(extensionManager)

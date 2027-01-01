@@ -307,20 +307,24 @@ final class DaemonController: ObservableObject {
     /// False, with `problem` set, if it does not connect at login as before.
     @discardableResult func resume(_ paused: Paused) async -> Bool {
         isChangingMode = false
-        // Its daemon connects what was connected.
-        if paused.atLogin { return await changeMode(true) }
+        if paused.atLogin {
+            guard await changeMode(true) else { return false }
+            // Its daemon connects the ones for the login; the others were connected by hand.
+            reconnect(paused.connected, toAgent: true)
+            return true
+        }
         reconnect(paused.connected)
         return true
     }
 
-    private func reconnect(_ keys: [String]) {
+    private func reconnect(_ keys: [String], toAgent: Bool = false) {
         guard !keys.isEmpty else { return }
-        if reply == nil { start() }
+        if reply == nil, !toAgent { start() }
         Task {
             defer { starting = false }
             for key in keys {
                 for _ in 0..<40 {
-                    if await send(.init(.connect, target: key)) || process == nil { break }
+                    if await send(.init(.connect, target: key)) || process == nil && !toAgent { break }
                     try? await Task.sleep(for: .milliseconds(250))
                 }
             }

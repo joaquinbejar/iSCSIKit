@@ -373,6 +373,28 @@ final class TargetLifecycleTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(target("a")?.disk, "disk95")
     }
 
+    func testTheSettingForTheLoginWinsOverHowItWasLeft() throws {
+        let port = try server()
+        try list([("a", port), ("b", port), ("c", port)])
+        var root = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: config)) as? [String: Any])
+        var entries = try XCTUnwrap(root["targets"] as? [[String: Any]])
+        entries[0]["connectsAtLogin"] = true
+        entries[1]["connectsAtLogin"] = false
+        root["targets"] = entries
+        try JSONSerialization.data(withJSONObject: root).write(to: config)
+        var record = Connections()
+        for (slot, name) in ["a", "b", "c"].enumerated() { record.move("iqn.test:\(name)/0", to: UInt64(slot)) }
+        record.targets["iqn.test:a/0"]?.wanted = false
+        record.targets["iqn.test:c/0"]?.wanted = false
+        try record.save(to: Connections.path(besides: config))
+        try start()
+        XCTAssertTrue(wait { target("a")?.state == .connected })
+        XCTAssertEqual(target("b")?.state, .disconnected)
+        XCTAssertEqual(target("c")?.state, .disconnected, "no setting: as it was left")
+        _ = try ask(.connect, "b")
+        XCTAssertTrue(wait { target("b")?.state == .connected }, "by hand it connects")
+    }
+
     /// The daemon was killed: its disks are still there, perhaps mounted.
     func testDisksOfAKilledDaemonGoOnInTheirSlot() throws {
         let port = try server()

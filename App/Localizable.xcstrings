@@ -293,6 +293,26 @@
         }
       }
     },
+    "As you left it": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Como lo dejaste"
+          }
+        }
+      }
+    },
+    "At another address it can be another disk, so it will be read only. Check that it is the one you expect before you allow writing.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "En otra dirección puede ser otro disco, así que será de solo lectura. Comprueba que es el que esperas antes de permitir la escritura."
+          }
+        }
+      }
+    },
     "Automatic": {
       "localizations": {
         "es": {
@@ -359,6 +379,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Cancelar"
+          }
+        }
+      }
+    },
+    "Change…": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cambiar…"
           }
         }
       }
@@ -573,6 +603,16 @@
         }
       }
     },
+    "Disconnect the disk to change more than its name.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Desconecta el disco para cambiar algo más que su nombre."
+          }
+        }
+      }
+    },
     "Disconnect the disk to change this. Needs macOS 27.3 or later.": {
       "localizations": {
         "es": {
@@ -643,6 +683,16 @@
         }
       }
     },
+    "Do not connect": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No conectar"
+          }
+        }
+      }
+    },
     "Downloading it…": {
       "localizations": {
         "es": {
@@ -699,6 +749,46 @@
           "stringUnit": {
             "state": "translated",
             "value": "Controlador eliminado. macOS lo descarga en el próximo reinicio; hasta entonces sigue en Ajustes del Sistema."
+          }
+        }
+      }
+    },
+    "Edit %@": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Editar %@"
+          }
+        }
+      }
+    },
+    "Edit…": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Editar…"
+          }
+        }
+      }
+    },
+    "Enter the passwords again. Without a user, the disk connects without a password.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Escribe de nuevo las contraseñas. Sin usuario, el disco se conecta sin contraseña."
+          }
+        }
+      }
+    },
+    "Enter the user and password again: the address is another one.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Escribe de nuevo el usuario y la contraseña: la dirección es otra."
           }
         }
       }
@@ -803,6 +893,16 @@
         }
       }
     },
+    "It does not change the connection you have now.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No cambia la conexión que tienes ahora."
+          }
+        }
+      }
+    },
     "It has the same size as before, %@, but it does not identify itself as the same disk.": {
       "localizations": {
         "es": {
@@ -843,12 +943,12 @@
         }
       }
     },
-    "It stays disconnected until you connect it again, also after a restart.": {
+    "It needs “Connect at login”, below the list of disks.": {
       "localizations": {
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Sigue desconectado hasta que lo conectes de nuevo, también tras reiniciar."
+            "value": "Necesita «Conectar al iniciar sesión», debajo de la lista de discos."
           }
         }
       }
@@ -881,6 +981,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Iniciar sesión"
+          }
+        }
+      }
+    },
+    "Login (CHAP)": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Acceso (CHAP)"
           }
         }
       }
@@ -1016,6 +1126,16 @@
         }
       }
     },
+    "None": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ninguno"
+          }
+        }
+      }
+    },
     "Not connected. Trying again…": {
       "localizations": {
         "es": {
@@ -1066,6 +1186,16 @@
         }
       }
     },
+    "Open iSCSIKit": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Abrir iSCSIKit"
+          }
+        }
+      }
+    },
     "Open in a Window": {
       "localizations": {
         "es": {
@@ -1082,6 +1212,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Contraseña"
+          }
+        }
+      }
+    },
+    "Quit iSCSIKit": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Salir de iSCSIKit"
           }
         }
       }
@@ -1226,6 +1366,16 @@
         }
       }
     },
+    "Save": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Guardar"
+          }
+        }
+      }
+    },
     "Save Diagnostics…": {
       "localizations": {
         "es": {
@@ -1262,6 +1412,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Configurar iSCSIKit"
+          }
+        }
+      }
+    },
+    "Settings…": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ajustes…"
           }
         }
       }
@@ -1316,6 +1476,26 @@
         }
       }
     },
+    "Show in the Dock": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mostrar en el Dock"
+          }
+        }
+      }
+    },
+    "Show in the menu bar": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mostrar en la barra de menús"
+          }
+        }
+      }
+    },
     "Since it was connected": {
       "localizations": {
         "es": {
@@ -1342,6 +1522,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Dejar de reintentar"
+          }
+        }
+      }
+    },
+    "Target": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Target"
           }
         }
       }
@@ -1427,6 +1617,16 @@
         }
       }
     },
+    "The address, the target or the LUN is not valid.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La dirección, el target o el LUN no es válido."
+          }
+        }
+      }
+    },
     "The app could not be replaced: %@": {
       "localizations": {
         "es": {
@@ -1453,6 +1653,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "El proceso en segundo plano se ha detenido"
+          }
+        }
+      }
+    },
+    "The changes were not saved. %@": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se han guardado los cambios. %@"
           }
         }
       }
@@ -1524,6 +1734,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "No se ha podido averiguar la última versión. Comprueba la conexión a Internet."
+          }
+        }
+      }
+    },
+    "The menu bar lets you connect and disconnect disks with the window closed. Without it, the app stays in the Dock.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La barra de menús permite conectar y desconectar discos con la ventana cerrada. Sin ella, la app se queda en el Dock."
           }
         }
       }
@@ -1853,6 +2073,26 @@
         }
       }
     },
+    "When you log in": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Al iniciar sesión"
+          }
+        }
+      }
+    },
+    "Where it appears": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dónde aparece"
+          }
+        }
+      }
+    },
     "With another address of the NAS or another interface of this Mac, the disk goes on working if one of them fails.": {
       "localizations": {
         "es": {
@@ -1893,12 +2133,12 @@
         }
       }
     },
-    "Your targets connect when you log in, without opening the app. The ones you disconnect stay disconnected.": {
+    "Your disks connect when you log in, without opening the app. Each one can have its own setting in its details.": {
       "localizations": {
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Tus targets se conectan al iniciar sesión, sin abrir la app. Los que desconectes siguen desconectados."
+            "value": "Tus discos se conectan al iniciar sesión, sin abrir la app. Cada uno puede tener su propio ajuste en sus detalles."
           }
         }
       }

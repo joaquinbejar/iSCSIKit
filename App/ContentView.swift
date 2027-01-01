@@ -294,11 +294,7 @@ struct ContentView: View {
 
     // MARK: - Disks
 
-    /// Two LUNs of a target start with the same name: the address tells them apart.
-    private func title(_ target: ISCSITarget) -> String {
-        guard store.targets.contains(where: { $0.id != target.id && $0.name == target.name }) else { return target.name }
-        return "\(target.name) (\(target.displayAddress.replacingOccurrences(of: "iscsi://", with: "")))"
-    }
+    private func title(_ target: ISCSITarget) -> String { store.title(target) }
 
     private func summary(of target: ISCSITarget) -> DiskSummary {
         DiskSummary(daemon.status(of: target), isReplaced: store.isReplaced(target))
@@ -313,7 +309,7 @@ struct ContentView: View {
                        samples: status?.state == .connected && status?.activity != nil
                            ? daemon.history[status?.key ?? ""] ?? [] : nil,
                        showsChart: isWide) {
-            connectionButton(for: target)
+            ConnectionButton(target: target, name: title(target), daemon: daemon, isDriverActive: isDriverActive)
             menu(for: target, status)
         }
     }
@@ -340,23 +336,6 @@ struct ContentView: View {
         .accessibilityLabel("More options for \(title(target))")
     }
 
-    @ViewBuilder
-    private func connectionButton(for target: ISCSITarget) -> some View {
-        switch daemon.status(of: target)?.state ?? .disconnected {
-        case .disconnected:
-            Button("Connect") { daemon.connect(target) }
-                .disabled(daemon.isChangingMode || !isDriverActive)
-                .accessibilityLabel("Connect \(title(target))")
-        case .failed:
-            Button("Stop Trying") { daemon.disconnect(target) }
-        case let state:
-            Button("Disconnect") { daemon.disconnect(target) }
-                .disabled(state == .connecting || state == .disconnecting)
-                .help("It stays disconnected until you connect it again, also after a restart.")
-                .accessibilityLabel("Disconnect \(title(target))")
-        }
-    }
-
     // MARK: - Everything
 
     /// No row can end these: a daemon that does not answer, or a disk taken off the list.
@@ -381,7 +360,7 @@ struct ContentView: View {
                         .disabled(daemon.isChangingMode)
                     Text("Connect at login").accessibilityHidden(true)
                 }
-                .help("Your targets connect when you log in, without opening the app. The ones you disconnect stay disconnected.")
+                .help("Your disks connect when you log in, without opening the app. Each one can have its own setting in its details.")
                 if daemon.isChangingMode {
                     Text("Disconnecting the disks first…").font(.subheadline).foregroundStyle(.secondary)
                 } else if daemon.agentStatus == .requiresApproval {

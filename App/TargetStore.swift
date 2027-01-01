@@ -11,6 +11,8 @@ struct ISCSITarget: Identifiable, Codable, Equatable {
     var secretsInKeychain: Bool?
     /// nil: as the daemon config says for every target.
     var allowWrites: Bool?
+    /// With "Connect at login" on. Nil: as the user left it.
+    var connectsAtLogin: Bool?
     /// The interface of this Mac for the address in `url`. Nil: macOS chooses.
     var interface: String?
     /// Other ways to the same LUN.
@@ -123,6 +125,83 @@ final class TargetStore: ObservableObject {
         do { try secrets.delete(target.id) } catch {
             problem = String(localized: "The password of \(target.name) is still in the Keychain. \(String(describing: error))")
         }
+    }
+
+    // MARK: - Editing
+
+    /// Two LUNs of a target start with the same name: the address tells them apart.
+    func title(_ target: ISCSITarget) -> String {
+        guard targets.contains(where: { $0.id != target.id && $0.name == target.name }) else { return target.name }
+        return "\(target.name) (\(target.displayAddress.replacingOccurrences(of: "iscsi://", with: "")))"
+    }
+
+    struct Login: Equatable {
+        var username = "", password = "", mutualUsername = "", mutualPassword = ""
+    }
+
+    func isListed(_ url: String, except target: ISCSITarget? = nil) -> Bool {
+        guard let key = KnownDisks.key(url: url) else { return false }
+        return targets.contains { $0.id != target?.id && KnownDisks.key(url: $0.url) == key }
+    }
+
+    /// `login` nil: the saved one stays. At another address the disk is read only
+    /// again, and a saved password is never sent there. False, with `problem` set
+    /// and nothing changed, if it could not be saved.
+    func update(_ target: ISCSITarget, name: String, url: String, login: Login?) -> Bool {
+        guard let index = targets.firstIndex(where: { $0.id == target.id }) else { return false }
+        let old = targets[index]
+        let moved = url != old.url
+        guard !isListed(url, except: target) else {
+            problem = String(localized: "This LUN is already in your list.")
+            return false
+        }
+        guard !moved || login != nil || old.username == nil && old.mutualUsername == nil else {
+            problem = String(localized: "Enter the user and password again: the address is another one.")
+            return false
+        }
+        var new = old
+        (new.name, new.url) = (name, url)
+        if moved { new.allowWrites = false }
+        var before: TargetSecrets?
+        var replaced = false
+        do {
+            if let login {
+                if old.secretsInKeychain == true { before = try secrets.load(old.id) }
+                new.username = login.username.isEmpty ? nil : login.username
+                new.mutualUsername = login.mutualUsername.isEmpty ? nil : login.mutualUsername
+                let wanted = TargetSecrets(password: new.username == nil ? nil : login.password,
+                                           mutualPassword: new.mutualUsername == nil ? nil : login.mutualPassword)
+                new.secretsInKeychain = wanted == TargetSecrets() ? nil : true
+                if wanted != TargetSecrets() {
+                    replaced = true
+                    try secrets.save(wanted, old.id)
+                }
+            }
+            targets[index] = new
+            try writeTargets()
+        } catch {
+            targets[index] = old
+            if replaced {
+                if let before { try? secrets.save(before, old.id) } else { try? secrets.delete(old.id) }
+            }
+            problem = String(localized: "The changes were not saved. \(error.localizedDescription)")
+            return false
+        }
+        problem = nil
+        saveList()
+        // Last: until here the old settings still needed it.
+        if old.secretsInKeychain == true, new.secretsInKeychain != true {
+            do { try secrets.delete(old.id) } catch {
+                problem = String(localized: "The password of \(new.name) is still in the Keychain. \(String(describing: error))")
+            }
+        }
+        return true
+    }
+
+    func setConnectsAtLogin(_ connects: Bool?, for target: ISCSITarget) {
+        guard let index = targets.firstIndex(where: { $0.id == target.id }) else { return }
+        targets[index].connectsAtLogin = connects
+        save()
     }
 
     // MARK: - Writing
@@ -255,14 +334,16 @@ final class TargetStore: ObservableObject {
 
     private func save() {
         saveList()
-        do {
-            // Preserve keys the UI does not manage (allowWrites, traceTasks…).
-            var root = readConfig() ?? [:]
-            root["targets"] = try targets.map(Self.entry)
-            try writeConfig(root)
-        } catch {
+        do { try writeTargets() } catch {
             problem = String(localized: "The target list could not be saved. \(error.localizedDescription)")
         }
+    }
+
+    private func writeTargets() throws {
+        // Preserve keys the UI does not manage (allowWrites, traceTasks…).
+        var root = readConfig() ?? [:]
+        root["targets"] = try targets.map(Self.entry)
+        try writeConfig(root)
     }
 
     private func saveList() {

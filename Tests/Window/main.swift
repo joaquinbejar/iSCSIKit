@@ -158,8 +158,20 @@ MainActor.assumeIsolated {
     has(main(empty, off, quiet, ext2), "setup", es ? "2. Añade un disco" : "2. Add a disk")
     has(main(empty, off, quiet, ext), "empty", es ? "Sin discos" : "No Disks")
     has(main(store, DaemonController(config: path, daemonPath: helper, preview: Control.Reply(error: "macOS is still working with the disk. Try again.")), quiet, ext), "problem", es ? "sigue trabajando" : "still working")
+    let pd = UserDefaults(suiteName: suite + "p")!, presence = Presence(defaults: pd)
+    precondition(presence.showsMenu && presence.showsDock)
+    presence.showsDock = false; precondition(!Presence(defaults: pd).showsDock)
+    presence.showsMenu = false; precondition(presence.showsDock && Presence(defaults: pd).showsDock, "never unreachable")
+    has(window(EditTargetView(target: store.targets[0], store: store, daemon: daemon), .aqua, NSSize(width: 520, height: 420)), "edit-connected", es ? "más que su nombre" : "more than its name")
+    let moving = window(EditTargetView(target: store.targets[1], store: store, daemon: daemon), .aqua, NSSize(width: 520, height: 420))
+    type(moving, fields(moving)[1], "other.example")
+    until("another address is read only") { shows(moving, es ? "será de solo lectura" : "will be read only") }
+    shot(moving, "\(lang)-edit-moved")
+    let menu = DiskMenu(store: store, daemon: daemon, extensionManager: ext)
+    precondition(menu.line(store.targets[4]) == (es ? "Scratch: Conectado" : "Scratch: Connected"), menu.line(store.targets[4]))
+    has(window(VStack(alignment: .leading) { menu }, .aqua, NSSize(width: 420, height: 420)), "menu", es ? "Salir de iSCSIKit" : "Quit iSCSIKit")
     for (n, u) in [("", updates), ("-offline", quiet)] {
-        shot(window(SettingsView(daemon: daemon, updates: u).environmentObject(ext).environmentObject(installer), .aqua, NSSize(width: 560, height: 620)), "\(lang)-settings\(n)")
+        shot(window(SettingsView(daemon: daemon, updates: u).environmentObject(ext).environmentObject(installer), .aqua, NSSize(width: 560, height: 780)), "\(lang)-settings\(n)")
     }
     let size = NSSize(width: 520, height: 600)
     @MainActor func sheet() -> NSWindow { window(AddTargetView(store: empty, daemon: daemon), .aqua, size) }
@@ -195,6 +207,6 @@ MainActor.assumeIsolated {
     until("nobody there") { shows(e, es ? "no acepta la conexión" : "does not accept") }
     shot(e, "\(lang)-unreachable")
     d.removePersistentDomain(forName: suite); try? FileManager.default.removeItem(at: dir)
-    for x in ["e", "u", "q"] { UserDefaults(suiteName: suite + x)?.removePersistentDomain(forName: suite + x) }
+    for x in ["e", "u", "q", "p"] { UserDefaults(suiteName: suite + x)?.removePersistentDomain(forName: suite + x) }
     exit(Result.failures == 0 ? 0 : 1)
 }
