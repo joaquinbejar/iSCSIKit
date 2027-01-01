@@ -106,13 +106,15 @@ def whole():
 
 
 def serves(host, port):
-    """A forwarder takes the connection and closes it while nobody listens behind."""
+    """Only an answer to a login counts: a forwarder takes connections for a machine that is off."""
+    keys = b"InitiatorName=iqn.2026-01.test.iscsikit:boots\0SessionType=Discovery\0AuthMethod=None\0"
+    login = (bytes([0x43, 0x81, 0, 0, 0]) + len(keys).to_bytes(3, "big")  # operational stage, then full feature
+             + bytes([0x80, 0, 0, 1, 0, 0]) + bytes(34) + keys + bytes(-len(keys) % 4))
     try:
         with socket.create_connection((host, port), 5) as link:
-            link.settimeout(4)
-            return bool(link.recv(1))
-    except socket.timeout:
-        return True
+            link.settimeout(5)
+            link.sendall(login)
+            return link.recv(1) == b"\x23"
     except OSError:
         return False
 
