@@ -26,6 +26,12 @@ final class Presence: ObservableObject {
         showsDock = !menu || defaults.object(forKey: "showsDock") as? Bool ?? true
     }
 
+    /// SwiftUI writes the value it already has at each update. Published, that
+    /// would be another update, without end.
+    var inMenuBar: Binding<Bool> {
+        Binding { self.showsMenu } set: { if $0 != self.showsMenu { self.showsMenu = $0 } }
+    }
+
     func apply() {
         guard self === Self.shared, let app = NSApp else { return }
         let policy: NSApplication.ActivationPolicy = showsDock ? .regular : .accessory

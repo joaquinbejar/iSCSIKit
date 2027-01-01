@@ -41,7 +41,7 @@ struct ISCSIKitApp: App {
         .defaultSize(width: 640, height: 380)
         .restorationBehavior(.disabled)
         .commandsRemoved()
-        MenuBarExtra(isInserted: $presence.showsMenu) {
+        MenuBarExtra(isInserted: presence.inMenuBar) {
             DiskMenu(store: store, daemon: daemon, extensionManager: extensionManager)
         } label: {
             Label { Text(verbatim: "iSCSIKit") } icon: { Image(systemName: "externaldrive.connected.to.line.below") }
