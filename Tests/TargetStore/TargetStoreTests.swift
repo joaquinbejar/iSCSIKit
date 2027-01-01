@@ -27,6 +27,7 @@ struct TargetStoreTests {
         try replacedDisk()
         try edit()
         try editThatFails()
+        try tree()
         print("TargetStore: ok")
     }
 
@@ -163,6 +164,19 @@ struct TargetStoreTests {
         try check(!f.text().contains("second-pass") && !f.text().contains("first-pass"))
         precondition(store.update(store.targets[0], name: "new", url: store.targets[0].url, login: .init()))
         precondition(f.keychain.items[id] == nil && store.targets[0].username == nil && store.targets[0].secretsInKeychain == nil)
+    }
+
+    @MainActor static func tree() throws {
+        let f = Fixture(); defer { f.clean() }
+        try f.write([], config: #"{"targets": []}"#)
+        let store = f.store()
+        for (name, url) in [("1", "nas:3260/iqn.test:a/0"), ("2", "other/iqn.test:z/0"), ("3", "NAS/iqn.test:a/1"), ("4", "nas/iqn.test:b/0")] {
+            precondition(store.add(name: name, url: "iscsi://" + url))
+        }
+        store.setPaths([.init(address: "10.0.0.2")], for: store.targets[0])
+        precondition(store.servers.map(\.id) == ["nas", "other"], "another path is not another server")
+        precondition(store.servers[0].groups.map(\.id) == ["iqn.test:a", "iqn.test:b"])
+        precondition(store.servers[0].groups.map { $0.disks.map(\.name) } == [["1", "3"], ["4"]])
     }
 
     @MainActor static func editThatFails() throws {

@@ -102,6 +102,13 @@ final class DaemonController: ObservableObject {
         Task { await send(request) }
     }
 
+    /// The others, and the connection, stay as they are.
+    func setMounted(_ mounted: Bool, _ volume: Control.Volume, of target: ISCSITarget) {
+        guard var request = request(mounted ? .mount : .unmount, target) else { return }
+        request.volume = volume.id
+        Task { await send(request) }
+    }
+
     /// The login agent's daemon stays, with nothing connected.
     func disconnectAll() {
         guard reply != nil else { process?.interrupt(); return }

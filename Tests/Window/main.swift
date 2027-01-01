@@ -98,6 +98,13 @@ MainActor.assumeIsolated {
     }
     activity.reconnections = 2
     reply.targets[0].activity = activity
+    reply.targets[0].allVolumes = [.init(id: 1, name: "Backup", format: "apfs", mountPoint: "/Volumes/Backup", size: 4_000_000_000_000, free: 1_200_000_000_000),
+                                   .init(id: 2, name: "Old projects", format: "hfs")]
+    reply.targets[0].volumeProblem = "A file or program is using the volume. Close it and try again."
+    reply.targets[4].allVolumes = [.init(id: 3, name: "Backup", format: "apfs", mountPoint: "/Volumes/Backup 1")]
+    precondition(VolumeRow.detail(reply.targets[4].allVolumes![0]) == "APFS", "no usage data")
+    _ = store.add(name: "Lab", url: "iscsi://10.0.0.7:3260/iqn.2026-01.com.example:scratch/1")
+    _ = store.add(name: "Raw", url: "iscsi://10.0.0.7:3260/iqn.2026-01.com.example:scratch/2")
     let daemon = DaemonController(config: path, daemonPath: helper, preview: reply, history: [busy: samples])
     let ext = ExtensionManager(); pump(0.5); ext.status = .activated
     let ud = UserDefaults(suiteName: suite + "u")!, updates = Updates(current: "0.7.0", defaults: ud) { Data(#"{"tag_name":"v0.10.0"}"#.utf8) }
@@ -121,7 +128,7 @@ MainActor.assumeIsolated {
         window(ContentView(store: store, daemon: daemon, updates: updates, details: details).environmentObject(ext).environmentObject(installer), look, size)
     }
     for (n, look) in [("light", NSAppearance.Name.aqua), ("dark", .darkAqua)] {
-        has(main(store, daemon, updates, ext, look, NSSize(width: 760, height: 720)), "main-\(n)", "46 MB/s", es ? "Dejar de reintentar" : "Stop Trying", es ? "Lectura y escritura" : "Read and write", "0.10.0")
+        has(main(store, daemon, updates, ext, look, NSSize(width: 760, height: 720)), "main-\(n)", "46 MB/s", es ? "Dejar de reintentar" : "Stop Trying", es ? "Lectura y escritura" : "Read and write", "0.10.0", "Old projects", es ? "Sin montar" : "Not mounted", "10.0.0.7")
         has(main(store, daemon, quiet, ext, look, NSSize(width: 1080, height: 900), details: store.targets[0].id), "details-\(n)", es ? "Desde que se conectó" : "Since it was connected")
         has(window(ActivityView(key: busy, store: store, daemon: daemon), look, NSSize(width: 640, height: 380)), "activity-\(n)", "46 MB/s")
     }

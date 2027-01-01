@@ -5,6 +5,15 @@ enum Confirmation {
     case allowWriting(ISCSITarget), accept(ISCSITarget), remove(ISCSITarget), restart
 }
 
+/// A disk, or a volume of it.
+enum RowID: Hashable {
+    case disk(UUID), volume(UUID, UInt64)
+
+    var disk: UUID {
+        switch self { case .disk(let id), .volume(let id, _): id }
+    }
+}
+
 struct ContentView: View {
     @EnvironmentObject private var extensionManager: ExtensionManager
     @EnvironmentObject private var installer: UpdateInstaller
@@ -13,7 +22,8 @@ struct ContentView: View {
     @ObservedObject var daemon: DaemonController
     @ObservedObject var updates: Updates
 
-    @State private var selection: UUID?
+    @State private var selection: RowID?
+    @State private var folded: [UUID: Bool] = [:]
     @State private var showsDetails: Bool
     @State private var adding = false
     @State private var escape: Any?
@@ -22,7 +32,7 @@ struct ContentView: View {
 
     init(store: TargetStore, daemon: DaemonController, updates: Updates, details: UUID? = nil) {
         (self.store, self.daemon, self.updates) = (store, daemon, updates)
-        _selection = State(initialValue: details)
+        _selection = State(initialValue: details.map(RowID.disk))
         _showsDetails = State(initialValue: details != nil)
     }
 
@@ -63,7 +73,7 @@ struct ContentView: View {
             if store.targets.isEmpty {
                 empty.frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                List(store.targets, selection: $selection) { row($0) }
+                List(selection: $selection) { tree }
                     .listStyle(.inset)
                     .onGeometryChange(for: Bool.self) { $0.size.width >= 700 } action: { isWide = $0 }
             }
@@ -87,7 +97,7 @@ struct ContentView: View {
         }
         .inspector(isPresented: Binding(get: { showsPanel }, set: { showsDetails = $0 })) {
             Group {
-                if let target = store.targets.first(where: { $0.id == selection }) {
+                if let target = store.targets.first(where: { $0.id == selection?.disk }) {
                     DiskDetails(target: target, store: store, daemon: daemon) { confirmation = $0 }
                         .id(target.id)
                 } else {
@@ -103,7 +113,7 @@ struct ContentView: View {
     private var showsPanel: Bool { showsDetails && !store.targets.isEmpty }
 
     private func showDetails(_ target: ISCSITarget? = nil) {
-        if let target { selection = target.id } else if store.targets.count == 1 { selection = store.targets[0].id }
+        if let target = target ?? (store.targets.count == 1 ? store.targets[0] : nil) { selection = .disk(target.id) }
         showsDetails = true
     }
 
@@ -298,6 +308,48 @@ struct ContentView: View {
 
     private func summary(of target: ISCSITarget) -> DiskSummary {
         DiskSummary(daemon.status(of: target), isReplaced: store.isReplaced(target))
+    }
+
+    private var tree: some View {
+        ForEach(store.servers) { server in
+            Section {
+                ForEach(server.groups) { group in
+                    // One LUN and its target are the same thing to the user.
+                    if group.disks.count > 1 {
+                        Text(Probe.shortName(group.id))
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                            .help(group.id)
+                            .selectionDisabled()
+                            .listRowSeparator(.hidden)
+                    }
+                    ForEach(group.disks) { branch($0) }
+                }
+            } header: { Text(verbatim: server.id) }
+        }
+    }
+
+    @ViewBuilder
+    private func branch(_ target: ISCSITarget) -> some View {
+        let status = daemon.status(of: target)
+        if let volumes = status?.allVolumes, !volumes.isEmpty {
+            // With only one, its disk already says where it is.
+            let isOpen = Binding(get: { !(folded[target.id] ?? (volumes.count == 1)) }, set: { folded[target.id] = !$0 })
+            DisclosureGroup(isExpanded: isOpen) {
+                ForEach(volumes) { volume in
+                    VolumeRow(volume: volume, isBusy: status?.changingVolume != nil, canChange: status?.state == .connected) {
+                        daemon.setMounted($0, volume, of: target)
+                    }
+                    .tag(RowID.volume(target.id, volume.id))
+                }
+                if let problem = status?.volumeProblem {
+                    Message(.attention, DaemonController.localized(problem)).selectionDisabled()
+                }
+            } label: { row(target) }
+                .tag(RowID.disk(target.id))
+        } else {
+            row(target).tag(RowID.disk(target.id))
+        }
     }
 
     private func row(_ target: ISCSITarget) -> some View {

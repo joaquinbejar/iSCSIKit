@@ -135,6 +135,33 @@ final class TargetStore: ObservableObject {
         return "\(target.name) (\(target.displayAddress.replacingOccurrences(of: "iscsi://", with: "")))"
     }
 
+    /// The list as a tree: a NAS, its targets and their LUNs. Other paths to a
+    /// LUN belong to it, so they add nothing here.
+    struct Server: Identifiable {
+        struct Group: Identifiable {
+            let id: String  // IQN
+            var disks: [ISCSITarget]
+        }
+        let id: String  // address without the port
+        var groups: [Group]
+    }
+
+    var servers: [Server] {
+        var result: [Server] = []
+        for target in targets {
+            let host = target.portal.replacing(/:\d+$/, with: "").lowercased()
+            let iqn = target.displayAddress.split(separator: "/").dropFirst(2).first.map(String.init) ?? ""
+            let server = result.firstIndex { $0.id == host } ?? result.endIndex
+            if server == result.endIndex { result.append(Server(id: host, groups: [])) }
+            if let group = result[server].groups.firstIndex(where: { $0.id == iqn }) {
+                result[server].groups[group].disks.append(target)
+            } else {
+                result[server].groups.append(.init(id: iqn, disks: [target]))
+            }
+        }
+        return result
+    }
+
     struct Login: Equatable {
         var username = "", password = "", mutualUsername = "", mutualPassword = ""
     }

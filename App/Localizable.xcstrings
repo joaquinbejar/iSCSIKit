@@ -1,6 +1,16 @@
 {
   "sourceLanguage": "en",
   "strings": {
+    "%@ free of %@": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@ libres de %2$@"
+          }
+        }
+      }
+    },
     "%@ of %@ connected": {
       "localizations": {
         "es": {
@@ -98,6 +108,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "Un archivo o programa está usando el disco. Ciérralo y vuelve a intentarlo."
+          }
+        }
+      }
+    },
+    "A file or program is using the volume. Close it and try again.": {
+      "extractionState": "manual",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Un archivo o programa está usando el volumen. Ciérralo e inténtalo de nuevo."
           }
         }
       }
@@ -1045,6 +1066,26 @@
         }
       }
     },
+    "Mount": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Montar"
+          }
+        }
+      }
+    },
+    "Mount %@": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Montar %@"
+          }
+        }
+      }
+    },
     "NAS address": {
       "localizations": {
         "es": {
@@ -1142,6 +1183,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Sin conexión. Reintentando…"
+          }
+        }
+      }
+    },
+    "Not mounted": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sin montar"
           }
         }
       }
@@ -1576,6 +1627,17 @@
         }
       }
     },
+    "That volume is no longer there.": {
+      "extractionState": "manual",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ese volumen ya no está."
+          }
+        }
+      }
+    },
     "The LUN at this address was replaced or resized since iSCSIKit first saw it. Accept it only if you made that change. Then connect again to write to it.": {
       "localizations": {
         "es": {
@@ -1993,6 +2055,26 @@
         }
       }
     },
+    "Unmount": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Desmontar"
+          }
+        }
+      }
+    },
+    "Unmount %@": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Desmontar %@"
+          }
+        }
+      }
+    },
     "Updates": {
       "localizations": {
         "es": {
@@ -2049,6 +2131,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "La versión %1$@ necesita macOS %2$@ o posterior."
+          }
+        }
+      }
+    },
+    "Volumes": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Volúmenes"
           }
         }
       }
@@ -2169,6 +2261,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "macOS te pide que lo apruebes en Ajustes del Sistema."
+          }
+        }
+      }
+    },
+    "macOS could not mount the volume. If it is encrypted, unlock it in Disk Utility.": {
+      "extractionState": "manual",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "macOS no ha podido montar el volumen. Si está cifrado, desbloquéalo en Utilidad de Discos."
           }
         }
       }

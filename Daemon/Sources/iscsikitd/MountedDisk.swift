@@ -1,3 +1,4 @@
+import DiskArbitration
 import Foundation
 import IOKit
 import ISCSIKitCore
@@ -106,6 +107,53 @@ enum MountedDisk {
             }
             return diskutil(args + [volume.name], timeout: timeout)
         })
+    }
+
+    // MARK: - One volume
+
+    /// Parts of a disk that macOS keeps for itself.
+    private static let hiddenRoles: Set<String> = ["Preboot", "Recovery", "VM", "Update", "xART", "Hardware", "Prelogin"]
+    private static let efiPartition = "C12A7328-F81F-11D2-BA4B-00A0C93EC93B"
+
+    /// What macOS knows of these, without asking the disks.
+    static func volumes(_ media: [VolumeShutdown.Media]) -> [Control.Volume] {
+        guard !media.isEmpty, let session = DASessionCreate(kCFAllocatorDefault) else { return [] }
+        return media.compactMap { one in
+            let entry = IOServiceGetMatchingService(kIOMainPortDefault, IORegistryEntryIDMatching(one.id))
+            guard entry != 0 else { return nil }
+            defer { IOObjectRelease(entry) }
+            let roles = property(entry, "Role") as? [String] ?? []
+            guard hiddenRoles.isDisjoint(with: roles), property(entry, "Content") as? String != efiPartition else { return nil }
+            let about = DADiskCreateFromBSDName(kCFAllocatorDefault, session, one.name)
+                .flatMap { DADiskCopyDescription($0) as? [CFString: Any] } ?? [:]
+            guard one.mountPoint != nil || about[kDADiskDescriptionVolumeMountableKey] as? Bool == true else { return nil }
+            return Control.Volume(
+                id: one.id,
+                name: about[kDADiskDescriptionVolumeNameKey] as? String
+                    ?? one.mountPoint.map { ($0 as NSString).lastPathComponent } ?? one.name,
+                format: about[kDADiskDescriptionVolumeKindKey] as? String, mountPoint: one.mountPoint,
+                size: (about[kDADiskDescriptionMediaSizeKey] as? NSNumber)?.uint64Value)
+        }
+    }
+
+    /// Bytes of each mounted volume, by mount point, as macOS last knew them.
+    static func space() -> [String: (size: UInt64, free: UInt64)] {
+        var buffer: UnsafeMutablePointer<statfs>?
+        let count = getmntinfo_r_np(&buffer, MNT_NOWAIT)
+        guard count > 0, let buffer else { return [:] }
+        defer { free(buffer) }
+        var result: [String: (UInt64, UInt64)] = [:]
+        for mount in UnsafeBufferPointer(start: buffer, count: Int(count)) where mount.f_blocks > 0 {
+            let path = withUnsafeBytes(of: mount.f_mntonname) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
+            let block = UInt64(mount.f_bsize)
+            result[path] = (mount.f_blocks &* block, mount.f_bavail &* block)
+        }
+        return result
+    }
+
+    /// Never forced: a volume in use stays.
+    static func change(_ volume: VolumeShutdown.Media, mount: Bool) -> String? {
+        diskutil([mount ? "mount" : "unmount", volume.name], timeout: 60)
     }
 
     private static func diskutil(_ arguments: [String], timeout: TimeInterval) -> String? {
