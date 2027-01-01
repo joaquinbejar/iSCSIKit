@@ -36,6 +36,7 @@ final class ExtensionManager: NSObject, ObservableObject {
     /// Until it ends, the driver that macOS reports is still the old one.
     private var activation: OSSystemExtensionRequest?
     var isActivating: Bool { activation != nil }
+    var isDeactivating: Bool { deactivation != nil }
 
     override init() {
         super.init()

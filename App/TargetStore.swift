@@ -231,6 +231,26 @@ final class TargetStore: ObservableObject {
         save()
     }
 
+    /// The list, the passwords and what the daemon remembers of each disk. Returns
+    /// what could not be deleted. An entry whose password stays is kept.
+    func deleteEverything() -> String? {
+        for target in targets where target.secretsInKeychain == true {
+            do { try secrets.delete(target.id) } catch {
+                return String(localized: "The password of \(target.name) is still in the Keychain. \(String(describing: error))")
+            }
+        }
+        let folder = path.deletingLastPathComponent()
+        for name in [path.lastPathComponent, "disks.json", "connections.json"] {
+            let file = folder.appendingPathComponent(name)
+            guard FileManager.default.fileExists(atPath: file.path) else { continue }
+            do { try FileManager.default.removeItem(at: file) } catch { return error.localizedDescription }
+        }
+        targets = []
+        knownDisks = KnownDisks()
+        defaults.removeObject(forKey: "targets")
+        return nil
+    }
+
     // MARK: - Writing
 
     func allowsWrites(_ target: ISCSITarget) -> Bool {

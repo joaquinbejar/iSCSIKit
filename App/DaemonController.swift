@@ -281,6 +281,11 @@ final class DaemonController: ObservableObject {
         }
     }
 
+    /// One that macOS registered and the user never allowed.
+    func removePendingAgent() async {
+        if agentStatus == .requiresApproval { try? await agent.unregister() }
+    }
+
     /// What to put back after an update.
     struct Paused: Codable, Equatable {
         var atLogin = false

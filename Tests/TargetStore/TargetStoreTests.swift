@@ -28,6 +28,7 @@ struct TargetStoreTests {
         try edit()
         try editThatFails()
         try tree()
+        try deleteAll()
         print("TargetStore: ok")
     }
 
@@ -164,6 +165,18 @@ struct TargetStoreTests {
         try check(!f.text().contains("second-pass") && !f.text().contains("first-pass"))
         precondition(store.update(store.targets[0], name: "new", url: store.targets[0].url, login: .init()))
         precondition(f.keychain.items[id] == nil && store.targets[0].username == nil && store.targets[0].secretsInKeychain == nil)
+    }
+
+    @MainActor static func deleteAll() throws {
+        let f = Fixture(); defer { f.clean() }
+        try f.write([], config: #"{"targets": []}"#)
+        let store = f.store(), other = f.path.deletingLastPathComponent().appendingPathComponent("mine.txt")
+        precondition(store.add(name: "n", url: "iscsi://host/iqn.test:n/0", username: "u", password: "p"))
+        try KnownDisks().save(to: KnownDisks.path(besides: f.path))
+        try Data("x".utf8).write(to: other)
+        precondition(store.deleteEverything() == nil && store.targets.isEmpty && f.keychain.items.isEmpty)
+        try check(FileManager.default.contentsOfDirectory(atPath: other.deletingLastPathComponent().path) == ["mine.txt"])
+        precondition(f.store().targets.isEmpty)
     }
 
     @MainActor static func tree() throws {

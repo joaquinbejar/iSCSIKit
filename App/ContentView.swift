@@ -17,6 +17,7 @@ enum RowID: Hashable {
 struct ContentView: View {
     @EnvironmentObject private var extensionManager: ExtensionManager
     @EnvironmentObject private var installer: UpdateInstaller
+    @EnvironmentObject private var link: CommandLink
     @Environment(\.openWindow) private var openWindow
     @ObservedObject var store: TargetStore
     @ObservedObject var daemon: DaemonController
@@ -180,7 +181,7 @@ struct ContentView: View {
     // MARK: - Notices
 
     /// With nothing set up, the steps say it instead.
-    private var needsSetup: Bool { store.targets.isEmpty && [.unknown, .removed].contains(extensionManager.status) }
+    private var needsSetup: Bool { store.targets.isEmpty && !isDriverActive }
 
     @ViewBuilder
     private var notices: some View {
@@ -266,19 +267,21 @@ struct ContentView: View {
     @ViewBuilder
     private var empty: some View {
         if needsSetup {
-            VStack(alignment: .leading, spacing: 16) {
-                Text("Set up iSCSIKit").font(.title3.bold())
-                step("1. Install the driver", daemon.usesDriver ? driverDetail
-                     : String(localized: "macOS asks you to approve it in System Settings.")) {
-                    installButton.buttonStyle(.borderedProminent)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    Text("Set up iSCSIKit").font(.title3.bold())
+                    SetupView(daemon: daemon, link: link)
+                    Divider()
+                    HStack {
+                        Text("Then add a LUN of your NAS to use it as a disk of this Mac.")
+                        Spacer()
+                        Button("Add Disk…") { adding = true }
+                    }
                 }
-                Divider()
-                step("2. Add a disk", String(localized: "Add a LUN of your NAS to use it as a disk of this Mac.")) {
-                    Button("Add Disk…") { adding = true }
-                }
+                .frame(maxWidth: 560)
+                .padding()
+                .frame(maxWidth: .infinity)
             }
-            .frame(maxWidth: 520)
-            .padding()
         } else {
             ContentUnavailableView {
                 Label("No Disks", systemImage: "externaldrive")
@@ -287,18 +290,6 @@ struct ContentView: View {
             } actions: {
                 Button("Add Disk…") { adding = true }.buttonStyle(.borderedProminent)
             }
-        }
-    }
-
-    private func step(_ title: LocalizedStringKey, _ detail: String?, @ViewBuilder button: () -> some View) -> some View {
-        HStack(spacing: 16) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text(title).font(.headline)
-                if let detail { Text(detail).foregroundStyle(.secondary) }
-            }
-            .fixedSize(horizontal: false, vertical: true)
-            Spacer(minLength: 0)
-            button()
         }
     }
 
@@ -443,4 +434,5 @@ struct ContentView: View {
                 daemon: DaemonController(config: path, preview: Control.Reply()), updates: Updates())
         .environmentObject(ExtensionManager())
         .environmentObject(UpdateInstaller())
+        .environmentObject(CommandLink())
 }

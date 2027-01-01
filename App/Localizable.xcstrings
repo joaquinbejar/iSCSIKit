@@ -1,6 +1,16 @@
 {
   "sourceLanguage": "en",
   "strings": {
+    "%@ (the one open now)": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ (la que está abierta)"
+          }
+        }
+      }
+    },
     "%@ free of %@": {
       "localizations": {
         "es": {
@@ -41,6 +51,16 @@
         }
       }
     },
+    "%@ runs another copy: %@": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@ ejecuta otra copia: %2$@"
+          }
+        }
+      }
+    },
     "%@, not available": {
       "localizations": {
         "es": {
@@ -67,26 +87,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "%@/s"
-          }
-        }
-      }
-    },
-    "1. Install the driver": {
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "1. Instala el controlador"
-          }
-        }
-      }
-    },
-    "2. Add a disk": {
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "2. Añade un disco"
           }
         }
       }
@@ -264,12 +264,32 @@
         }
       }
     },
+    "Allow iSCSIKit in System Settings so that it can connect at login.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Permite iSCSIKit en Ajustes del Sistema para que pueda conectar al iniciar sesión."
+          }
+        }
+      }
+    },
     "Allow iSCSIKit in System Settings › Login Items…": {
       "localizations": {
         "es": {
           "stringUnit": {
             "state": "translated",
             "value": "Permitir iSCSIKit en Ajustes del Sistema › Ítems de inicio…"
+          }
+        }
+      }
+    },
+    "Allow it in System Settings › General › Login Items & Extensions, and come back here.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Permítelo en Ajustes del Sistema › General › Ítems de inicio y extensiones, y vuelve aquí."
           }
         }
       }
@@ -290,6 +310,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "¿Permitir la escritura en %@?"
+          }
+        }
+      }
+    },
+    "Also delete the list of disks and their passwords": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Borrar también la lista de discos y sus contraseñas"
           }
         }
       }
@@ -410,6 +440,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Cambiar…"
+          }
+        }
+      }
+    },
+    "Check the Installation…": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Comprobar la instalación…"
           }
         }
       }
@@ -564,6 +604,16 @@
         }
       }
     },
+    "Deleting the list of disks…": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Borrando la lista de discos…"
+          }
+        }
+      }
+    },
     "Different disk or size than before": {
       "localizations": {
         "es": {
@@ -714,6 +764,16 @@
         }
       }
     },
+    "Done": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hecho"
+          }
+        }
+      }
+    },
     "Downloading it…": {
       "localizations": {
         "es": {
@@ -834,6 +894,16 @@
         }
       }
     },
+    "Homebrew installed “iscsikitd” at %@.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Homebrew instaló «iscsikitd» en %@."
+          }
+        }
+      }
+    },
     "In Finder: %@": {
       "localizations": {
         "es": {
@@ -850,6 +920,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "En Ajustes del Sistema › General › Ítems de inicio y extensiones. Hasta entonces los discos no se pueden conectar."
+          }
+        }
+      }
+    },
+    "Install": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Instalar"
           }
         }
       }
@@ -884,12 +964,32 @@
         }
       }
     },
+    "Installation": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Instalación"
+          }
+        }
+      }
+    },
     "Installing the driver…": {
       "localizations": {
         "es": {
           "stringUnit": {
             "state": "translated",
             "value": "Instalando el controlador…"
+          }
+        }
+      }
+    },
+    "Installs “iscsikitd” at %@. macOS may ask for an administrator password.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Instala «iscsikitd» en %@. macOS puede pedir una contraseña de administrador."
           }
         }
       }
@@ -910,6 +1010,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Interfaz"
+          }
+        }
+      }
+    },
+    "It disconnects the disks, and removes the login item, the Terminal command and the driver. The data on the NAS is not touched. Close the files that you have open on the disks first.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Desconecta los discos y elimina el ítem de inicio, el comando de Terminal y el controlador. Los datos del NAS no se tocan. Cierra antes los archivos que tengas abiertos en los discos."
           }
         }
       }
@@ -944,6 +1054,16 @@
         }
       }
     },
+    "It is missing. Download iSCSIKit again.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Falta. Vuelve a descargar iSCSIKit."
+          }
+        }
+      }
+    },
     "It is not the same disk or size as before. Disconnect it, accept the new disk and connect it again.": {
       "localizations": {
         "es": {
@@ -970,6 +1090,26 @@
           "stringUnit": {
             "state": "translated",
             "value": "Necesita «Conectar al iniciar sesión», debajo de la lista de discos."
+          }
+        }
+      }
+    },
+    "It starts when you connect a disk. To start it when you log in, turn on “Connect at login” below the list of disks.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Se inicia al conectar un disco. Para que se inicie con tu sesión, activa «Conectar al iniciar sesión» debajo de la lista de discos."
+          }
+        }
+      }
+    },
+    "It starts when you log in.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Se inicia al iniciar sesión."
           }
         }
       }
@@ -1086,6 +1226,16 @@
         }
       }
     },
+    "Move iSCSIKit to the Applications folder and open it from there. macOS does not install the driver from another place.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mueve iSCSIKit a la carpeta Aplicaciones y ábrelo desde allí. macOS no instala el controlador desde otro lugar."
+          }
+        }
+      }
+    },
     "NAS address": {
       "localizations": {
         "es": {
@@ -1193,6 +1343,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Sin montar"
+          }
+        }
+      }
+    },
+    "Now move the app to the Trash. If you installed it with Homebrew, run “brew uninstall iscsikit” instead.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ahora mueve la app a la Papelera. Si la instalaste con Homebrew, ejecuta «brew uninstall iscsikit» en su lugar."
           }
         }
       }
@@ -1367,6 +1527,26 @@
         }
       }
     },
+    "Remove iSCSIKit from this Mac": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Eliminar iSCSIKit de este Mac"
+          }
+        }
+      }
+    },
+    "Remove iSCSIKit…": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Eliminar iSCSIKit…"
+          }
+        }
+      }
+    },
     "Remove the path %@": {
       "localizations": {
         "es": {
@@ -1387,6 +1567,16 @@
         }
       }
     },
+    "Removing the driver…": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Eliminando el controlador…"
+          }
+        }
+      }
+    },
     "Replacing the app…": {
       "localizations": {
         "es": {
@@ -1403,6 +1593,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Reiniciar conexiones"
+          }
+        }
+      }
+    },
+    "Restart the Mac to finish removing it. Then you can install it again.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reinicia el Mac para terminar de eliminarlo. Después podrás instalarlo de nuevo."
           }
         }
       }
@@ -1547,6 +1747,16 @@
         }
       }
     },
+    "Show the App in Finder": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mostrar la app en el Finder"
+          }
+        }
+      }
+    },
     "Since it was connected": {
       "localizations": {
         "es": {
@@ -1669,6 +1879,26 @@
         }
       }
     },
+    "The Terminal command (optional)": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El comando de Terminal (opcional)"
+          }
+        }
+      }
+    },
+    "The Terminal command was not removed, so nothing else was.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se ha eliminado el comando de Terminal, así que tampoco lo demás."
+          }
+        }
+      }
+    },
     "The address of %@ is not valid.": {
       "localizations": {
         "es": {
@@ -1689,12 +1919,32 @@
         }
       }
     },
+    "The app": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La app"
+          }
+        }
+      }
+    },
     "The app could not be replaced: %@": {
       "localizations": {
         "es": {
           "stringUnit": {
             "state": "translated",
             "value": "No se ha podido reemplazar la app: %@"
+          }
+        }
+      }
+    },
+    "The background process": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El proceso en segundo plano"
           }
         }
       }
@@ -1725,6 +1975,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "No se han guardado los cambios. %@"
+          }
+        }
+      }
+    },
+    "The command could not be changed. %@": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se ha podido cambiar el comando. %@"
           }
         }
       }
@@ -1776,6 +2036,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "No se han podido desconectar los discos. Cierra los archivos en uso y vuelve a intentarlo."
+          }
+        }
+      }
+    },
+    "The driver": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El controlador"
           }
         }
       }
@@ -1965,6 +2235,36 @@
         }
       }
     },
+    "Then add a LUN of your NAS to use it as a disk of this Mac.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Después añade un LUN de tu NAS para usarlo como un disco de este Mac."
+          }
+        }
+      }
+    },
+    "There are more copies of iSCSIKit on this Mac. Keep only one, so that macOS does not open another version.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hay más copias de iSCSIKit en este Mac. Conserva solo una, para que macOS no abra otra versión."
+          }
+        }
+      }
+    },
+    "There is another file at %@, and it is not replaced.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hay otro archivo en %@, y no se sustituye."
+          }
+        }
+      }
+    },
     "This LUN is already in your list.": {
       "localizations": {
         "es": {
@@ -2081,6 +2381,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Actualizaciones"
+          }
+        }
+      }
+    },
+    "Use This Copy": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Usar esta copia"
           }
         }
       }
@@ -2245,6 +2555,16 @@
         }
       }
     },
+    "iSCSIKit is no longer set up on this Mac.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "iSCSIKit ya no está instalado en este Mac."
+          }
+        }
+      }
+    },
     "iscsikitd binary to use. It does not affect “Connect at login”.": {
       "localizations": {
         "es": {
@@ -2304,6 +2624,26 @@
           "stringUnit": {
             "state": "translated",
             "value": "macOS lo descarga en el próximo reinicio; hasta entonces sigue en Ajustes del Sistema."
+          }
+        }
+      }
+    },
+    "macOS unloads the driver at the next restart.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "macOS descarga el controlador en el próximo reinicio."
+          }
+        }
+      }
+    },
+    "“iscsikitd” is at %@.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "«iscsikitd» está en %@."
           }
         }
       }
